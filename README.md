@@ -1,0 +1,147 @@
+# Pickle PC Bridge Kit — 내 PC 원격 AI 브릿지 3분 한 줄 설치
+
+**빌더스튜디오랩** · Windows 10 / 11
+
+PowerShell에서 **한 줄**을 실행하면 깔끔한 **GUI 설치 마법사**가 뜹니다.
+브릿지 서버(v2.1) · 2분 자동복구 워치독 · Windows 작업 스케줄러 · Tailscale Funnel을 자동으로 세팅하고, 마지막에 AI에게 전달할 **접속 주소 + Bearer 토큰**을 한 번에 복사해 주는 키트입니다.
+
+## 한 줄 설치
+
+```powershell
+irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 | iex
+```
+
+- **Windows PowerShell 5.1** (Windows 기본) / **PowerShell 7** 모두 동작합니다.
+- 관리자 권한은 없어도 대부분 그대로 설치됩니다. (권한이 없으면 절전 설정 자동 변경만 건너뛰고 안내를 보여 줍니다)
+- 스크립트를 여러 번 다시 실행해도 안전합니다. 기존 설치는 `C:\pickle-bridge\backup-<시각>` 으로 자동 백업되고, **새 32자리 랜덤 토큰**으로 교체됩니다.
+
+## GUI 설치 마법사 화면
+
+- **상단 헤더**: `BuilderStudioLab · 내 PC 원격 AI 브릿지 설치` / `3분 만에 내 PC를 AI와 안전하게 연결합니다`
+- **진행률 바**: `0% → 100%`
+- **5단계 체크리스트** (`대기 → 진행 중 → 완료` 표시)
+  1. 설치 폴더·보안 토큰 생성 (`C:\pickle-bridge`)
+  2. 브릿지 v2.1 엔진 & 2분 자동복구 워치독 배치
+  3. Windows 자동 시작 스케줄러 등록 & 실행
+  4. Tailscale 로그인 & 원격 터널(Funnel) 연결 — **🌐 로그인 창 열기 / 🔄 재확인** 버튼 지원
+  5. 연결 테스트(`/ping`) 및 완료!
+- **하단 상태 로그**: 실시간 진행 로그 (접기/펼치기 가능)
+- **완료 화면**: 공개 URL · Bearer 토큰 · `/ping` 성공 배지 + 큰 **[📋 AI에게 보낼 연결 정보 한 번에 복사]** 버튼 (클릭 → 클립보드 복사 + "복사 완료!" 피드백)
+
+## 미리 준비할 것
+
+- **Windows 10 / 11 PC** (인터넷 연결)
+- **Tailscale 계정** — 무료. Google/Microsoft/이메일 계정으로 30초면 가입됩니다. (https://tailscale.com)
+  - Tailscale이 설치되어 있지 않으면 설치 마법사가 winget으로 설치를 시도합니다.
+- **PC를 꺼 두지 않기** — 절전·최대절전은 "안 함"으로 (설치 마법사가 `powercfg` 로 자동 설정을 시도하고, 권한이 없으면 수동 설정 방법을 안내합니다)
+
+## 함께 자동으로 설치되는 것
+
+| 구성 | 역할 |
+|---|---|
+| `C:\pickle-bridge\pc-bridge.ps1` **v2.1** | 브릿지 서버(`127.0.0.1:8787`). 요청마다 독립 스레드, `/exec` 타임아웃(기본 180초·최대 900초), **기본 직렬 잠금**(`SemaphoreSlim(1,1)`) + `/lock` 조회, `owner`/`nolock`/`waitSec` 지원 |
+| `C:\pickle-bridge\watch-bridge.ps1` | **2분마다** 자동 점검. `/ping` 3회 연속 실패 시 브릿지 재시작, Tailscale 서비스·Funnel 설정·공개 주소까지 자동 복구 |
+| `C:\pickle-bridge\restart-bridge.ps1` | 원격에서 브릿지를 안전하게 재시작(새 버전 배포 + 실패 시 자동 롤백) |
+| 작업 스케줄러 `PicklePCBridge` | Windows **로그온 시 자동 시작**, 실패 시 1분 간격 재시작, 실행 시간 제한 없음 |
+| 작업 스케줄러 `PicklePCWatchdog` | **2분 간격** 실행, 브릿지가 죽으면 자동으로 살림 |
+| Tailscale Funnel | `https://<PC이름>.<tailnet>.ts.net` → `127.0.0.1:8787` (공유기 포트포워딩 불필요) |
+| `C:\pickle-bridge\token.txt` | 실행할 때마다 새로 만드는 32자리 랜덤 hex 토큰 |
+| `C:\pickle-bridge\AI-연결정보.txt` | AI에게 전달할 접속 정보(주소·토큰·사용법·`/ping` 결과) |
+
+## Tailscale 로그인 & Funnel
+
+- 4단계에서 **브라우저로 Tailscale 로그인 창**이 자동으로 열립니다 → 계정으로 로그인 → **Connect**.
+- 로그인 상태는 자동으로 감지됩니다. 필요하면 화면 아래 **🌐 Tailscale 로그인 창 열기 / 🔄 재확인** 버튼을 누르세요.
+- 로그인이 끝나면 마법사가 자동으로 `tailscale funnel --bg 8787` 을 실행합니다.
+- **처음 한 번**은 Funnel이 꺼져 있어 자동 설정이 안 될 수 있습니다. 그때는:
+  1. https://login.tailscale.com/admin 로그인 (화면의 **🌐 Tailscale 관리 콘솔 열기** 버튼)
+  2. 이 PC(머신) 항목의 **"..." → Edit...** 에서 **Funnel** 켜기
+  3. Admin 콘솔 → **DNS → HTTPS Certificates** 가 꺼져 있으면 먼저 켜기
+  4. 화면의 **🔄 재확인** 버튼 클릭
+- `tailscale funnel status` 에 아래처럼 보이면 성공입니다.
+
+```
+https://<PC이름>.<tailnet>.ts.net (Funnel on)
+|-- / proxy http://127.0.0.1:8787
+```
+
+## 설치 후 사용법 (AI에게 전달하는 내용)
+
+완료 화면의 **[📋 AI에게 보낼 연결 정보 한 번에 복사]** 버튼을 누르고 AI 채팅창에 붙여넣으면 끝입니다.
+같은 내용이 `C:\pickle-bridge\AI-연결정보.txt` 에도 저장됩니다.
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| `GET` | `/ping` | 헬스 체크. `{"ok":true,"host":"...","user":"...","os":"...","time":"...","busy":false,"owner":""}` |
+| `GET` | `/lock` | 현재 잠금 점유자·시작 시각·명령 미리보기 |
+| `POST` | `/exec` | PowerShell 실행. 본문 예: `{"cmd":"Get-Date","owner":"my-ai","timeout":180}` |
+
+- 모든 요청에 `Authorization: Bearer <토큰>` 헤더가 필요합니다. (틀리면 HTTP 401)
+- `/exec` 선택 필드
+  - `owner` — 요청자 이름(권장). 로그와 `/lock` 에 표시됩니다. 여러 AI가 함께 쓸 때 서로 다르게 지정
+  - `timeout` — 실행 제한 초. 기본 **180초**, 최대 **900초** (초과 시 HTTP 504)
+  - `waitSec` — 잠금 대기 시간(기본값 = timeout). 대기 초과 시 **HTTP 503 busy**
+  - `nolock` — `true` 면 잠금 없이 즉시 실행. **단순 조회 전용. Edge·카카오톡·파일 쓰기 작업에는 절대 금지.**
+
+```powershell
+$base  = 'https://<내PC이름>.<tailnet>.ts.net'
+$token = '<32자리 토큰>'
+$h = @{ Authorization = "Bearer $token" }
+
+Invoke-RestMethod "$base/ping" -Headers $h
+
+$body = @{ cmd = 'Get-Date'; owner = 'my-ai'; timeout = 180 } | ConvertTo-Json
+Invoke-RestMethod "$base/exec" -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $body
+```
+
+## 보안 · 주의사항
+
+- **접속 주소 + 토큰 = 그 PC 계정 권한의 PowerShell 열쇠입니다.** 믿는 AI·사람에게만 전달하세요. 공개 게시글·스크린샷·단체 채팅방·깃허브에 올리지 마세요.
+- 주소만 알아서는 아무것도 못 합니다(토큰 없는 요청은 401). **토큰이 샜다면 스크립트를 다시 실행**하세요 — 매번 새 토큰으로 교체됩니다.
+- 브릿지는 `127.0.0.1:8787` (PC 내부)에만 듣고, 외부에는 Tailscale Funnel HTTPS 주소 하나만 열립니다. 공유기 포트포워딩·공인 IP 노출은 하지 마세요.
+- 이 저장소의 `setup.ps1` 은 특정 PC의 토큰·주소를 담지 않은 범용 템플릿입니다.
+
+### 재부팅 후에는 Windows 로그인(PIN)을 한 번 해야 살아납니다
+
+- 브릿지(`PicklePCBridge`)는 **사용자 로그온 시** 자동 시작됩니다. 재부팅 후 PIN 입력 전까지는 공개 주소가 **HTTP 502** 가 됩니다.
+- Windows Update 등으로 재부팅되면 PC 앞에서 PIN 을 한 번 눌러 주세요.
+
+### 문제 해결 (FAQ)
+
+| 증상 | 확인 / 해결 |
+|---|---|
+| 공개 주소가 **502** | 재부팅 후 로그인 전이거나 브릿지가 꺼진 상태 → `Start-ScheduledTask PicklePCBridge` 실행, 또는 스크립트 다시 실행 |
+| `/ping` 이 **401** | 토큰 불일치(재실행 시 토큰이 바뀝니다) → **가장 최근** `AI-연결정보.txt` 의 토큰 사용 |
+| `/exec` 이 **503 busy** | 다른 AI 작업이 실행 중 → `/lock` 으로 확인 후 잠시 뒤 재시도 |
+| Funnel 자동 설정 실패 | 관리 콘솔에서 Funnel·HTTPS Certificates 켜기 → 화면의 **🔄 재확인** (또는 `tailscale funnel --bg 8787`) |
+| 브릿지 재시작 | `Start-ScheduledTask PicklePCBridge` (또는 `powershell -File C:\pickle-bridge\restart-bridge.ps1`) |
+| 로그 보기 | `Get-Content C:\pickle-bridge\bridge.log -Tail 30` · `Get-Content C:\pickle-bridge\watchdog.log -Tail 30` |
+| 작업 상태 보기 | `Get-ScheduledTask PicklePCBridge,PicklePCWatchdog` · `tailscale funnel status` |
+| 토큰 재발급 | 스크립트를 다시 실행 (매번 새 32자리 토큰 생성) |
+
+### 제거 방법
+
+```powershell
+Stop-ScheduledTask -TaskName PicklePCBridge -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName PicklePCWatchdog -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName PicklePCBridge -Confirm:$false
+Unregister-ScheduledTask -TaskName PicklePCWatchdog -Confirm:$false
+tailscale funnel reset
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*pc-bridge.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Remove-Item C:\pickle-bridge -Recurse -Force
+```
+
+## 헤드리스(콘솔) 실행 · 수동 다운로드
+
+```powershell
+# GUI 없이 콘솔에서 실행 (자동화·테스트용)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1))) -Headless"
+
+# setup.ps1 을 직접 내려받은 경우 (Windows PowerShell 5.1 은 BOM 없는 UTF-8 파일을 ANSI 로 읽으므로 UTF-8 로 읽어 실행)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create([IO.File]::ReadAllText('.\setup.ps1', [Text.Encoding]::UTF8)))"
+
+# 위 명령에 -Headless 를 붙이면 GUI 없이 콘솔(헤드리스)로 실행됩니다.
+```
+
+- 저장소: https://github.com/apoco211/pickle-bridge-kit
+- 스크립트 원본: https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1
