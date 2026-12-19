@@ -3,7 +3,10 @@
 **빌더스튜디오랩** · Windows 10 / 11
 
 PowerShell에서 **한 줄**을 실행하면 깔끔한 **GUI 설치 마법사**가 뜹니다.
+마법사가 열리면 먼저 **설치 비밀번호(코드)** 입력 화면이 나오고, 안내받은 설치 비밀번호를 입력해 **[확인하고 설치 시작]** 을 누르면(Enter 키도 됩니다) 5단계 설치가 자동으로 시작됩니다.
 브릿지 서버(v2.1) · 2분 자동복구 워치독 · Windows 작업 스케줄러 · Tailscale Funnel을 자동으로 세팅하고, 마지막에 AI에게 전달할 **접속 주소 + Bearer 토큰**을 한 번에 복사해 주는 키트입니다.
+
+![설치 비밀번호 입력 화면](docs/gui-passcode.png)
 
 ![설치 마법사 진행 화면](docs/gui-progress.png)
 
@@ -14,11 +17,15 @@ irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 
 ```
 
 - **Windows PowerShell 5.1** (Windows 기본) / **PowerShell 7** 모두 동작합니다.
+- 실행하면 마법사 창이 먼저 **설치 비밀번호 입력 화면**을 보여 줍니다. 안내받은 설치 비밀번호를 입력하고 **[확인하고 설치 시작]** (또는 Enter)을 누르면 설치가 시작됩니다.
 - 관리자 권한은 없어도 대부분 그대로 설치됩니다. (권한이 없으면 절전 설정 자동 변경만 건너뛰고 안내를 보여 줍니다)
 - 스크립트를 여러 번 다시 실행해도 안전합니다. 기존 설치는 `C:\pickle-bridge\backup-<시각>` 으로 자동 백업되고, **새 32자리 랜덤 토큰**으로 교체됩니다.
 
 ## GUI 설치 마법사 화면
 
+- **설치 시작 전 비밀번호 입력 화면**: 마법사 창이 열리면 설치가 바로 시작되지 않고, 같은 `BuilderStudioLab · 내 PC 원격 AI 브릿지 설치` 헤더 아래에
+  `설치 비밀번호(코드)를 입력해 주세요.` 안내 문구 · 마스킹 입력창 · **[확인하고 설치 시작]** 파란 버튼 · **[닫기]** 버튼이 먼저 표시됩니다.
+  비밀번호가 틀리면 빨간 안내 문구(`설치 비밀번호가 올바르지 않습니다. 다시 확인해 주세요.`)가 나오고 다시 입력을 기다립니다. 검증에 성공하면 즉시 5단계 설치 화면으로 전환되어 자동 설치가 시작됩니다.
 - **상단 헤더**: `BuilderStudioLab · 내 PC 원격 AI 브릿지 설치` / `3분 만에 내 PC를 AI와 안전하게 연결합니다`
 - **진행률 바**: `0% → 100%`
 - **5단계 체크리스트** (`대기 → 진행 중 → 완료` 표시)
@@ -35,6 +42,14 @@ irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 
 ![설치 완료 화면](docs/gui-complete.png)
 
 공개 URL · Bearer 토큰 · `/ping` 성공 배지가 한 화면에 나오고, 초록색 **[📋 AI에게 보낼 연결 정보 한 번에 복사]** 버튼을 누르면 클립보드에 복사됩니다.
+
+## 설치 비밀번호 게이트
+
+- 설치를 시작하기 전에 안내받은 **설치 비밀번호**를 입력해야 합니다. (비밀번호는 문서·저장소 어디에도 적지 않습니다)
+- 마법사는 실행할 때마다 GitHub 의 [`passcode.sha256`](https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/passcode.sha256) 파일을 캐시 없이(`?t=<타임스탬프>`) 실시간으로 내려받아, 입력한 비밀번호의 SHA-256 해시와 비교합니다.
+  - 비밀번호를 바꾸려면 저장소의 `passcode.sha256` 값만 새 비밀번호의 SHA-256 해시(UTF-8, 소문자 hex)로 바꿔 커밋하면 됩니다. `setup.ps1` 은 수정하지 않아도 즉시 새 비밀번호가 적용됩니다.
+- 비밀번호가 틀리면 `설치 비밀번호가 올바르지 않습니다. 다시 확인해 주세요.` 라는 빨간 안내가 나오고 다시 입력을 기다립니다. 확인 서버에 연결할 수 없을 때도 설치가 시작되지 않습니다.
+- 콘솔(헤드리스) 실행에서는 `-Passcode` 로 넘기거나 콘솔에서 입력받아 검증하고, 비밀번호가 없거나 틀리면 **종료 코드 1** 로 중단합니다.
 
 ## 미리 준비할 것
 
@@ -108,6 +123,7 @@ Invoke-RestMethod "$base/exec" -Method Post -Headers $h -ContentType 'applicatio
 - 주소만 알아서는 아무것도 못 합니다(토큰 없는 요청은 401). **토큰이 샜다면 스크립트를 다시 실행**하세요 — 매번 새 토큰으로 교체됩니다.
 - 브릿지는 `127.0.0.1:8787` (PC 내부)에만 듣고, 외부에는 Tailscale Funnel HTTPS 주소 하나만 열립니다. 공유기 포트포워딩·공인 IP 노출은 하지 마세요.
 - 이 저장소의 `setup.ps1` 은 특정 PC의 토큰·주소를 담지 않은 범용 템플릿입니다.
+- 설치 비밀번호는 평문으로 저장하지 않고 SHA-256 해시(`passcode.sha256`)만 저장소에 둡니다. 설치 마법사는 실행할 때마다 그 해시를 캐시 없이 실시간으로 내려받아 대조하므로, 비밀번호를 바꾸려면 `passcode.sha256` 값만 바꿔 커밋하면 됩니다.
 
 ### 재부팅 후에는 Windows 로그인(PIN)을 한 번 해야 살아납니다
 
@@ -142,7 +158,10 @@ Remove-Item C:\pickle-bridge -Recurse -Force
 ## 헤드리스(콘솔) 실행 · 수동 다운로드
 
 ```powershell
-# GUI 없이 콘솔에서 실행 (자동화·테스트용)
+# GUI 없이 콘솔에서 실행 (자동화·테스트용) — -Passcode 를 넘기거나 콘솔에서 비밀번호를 입력받습니다
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1))) -Headless -Passcode '비밀번호'"
+
+# -Passcode 없이 실행하면 콘솔에서 설치 비밀번호를 입력받습니다 (틀리면 종료 코드 1)
 powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1))) -Headless"
 
 # setup.ps1 을 직접 내려받은 경우 (Windows PowerShell 5.1 은 BOM 없는 UTF-8 파일을 ANSI 로 읽으므로 UTF-8 로 읽어 실행)

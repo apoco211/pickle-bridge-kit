@@ -1,6 +1,7 @@
 param(
   [switch]$Headless,
-  [string]$Root = 'C:\pickle-bridge'
+  [string]$Root = 'C:\pickle-bridge',
+  [string]$Passcode = ''
 )
 
 # ============================================================================
@@ -9,8 +10,14 @@ param(
 #
 #  실행 방법 (한 줄)
 #    irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 | iex
-#  콘솔(헤드리스) 실행 (GUI 없이)
+#  콘솔(헤드리스) 실행 (GUI 없이) — 비밀번호를 함께 넘기거나 콘솔에서 입력받습니다
 #    powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1))) -Headless"
+#    powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1))) -Headless -Passcode '비밀번호'"
+#
+#  ※ 설치 시작 전에 비밀번호 게이트를 통과해야 합니다.
+#    - 비밀번호 평문은 이 스크립트·저장소에 저장되지 않습니다.
+#    - 실행할 때마다 GitHub 의 passcode.sha256 파일을 실시간(?t=타임스탬프)으로 내려받아,
+#      입력한 비밀번호의 SHA-256 해시와 비교합니다. passcode.sha256 값만 바꾸면 즉시 적용됩니다.
 #  ※ setup.ps1 을 파일로 받아 실행할 때(Windows PowerShell 5.1)는 UTF-8 로 읽어서 실행:
 #    powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create([IO.File]::ReadAllText('.\setup.ps1', [Text.Encoding]::UTF8)))"
 #
@@ -60,6 +67,7 @@ try {
 $script:Ui = $null
 $script:UiClosed = $false
 $script:CurrentStep = 1
+$script:PasscodeOk = $false
 
 function Get-UiColor {
   param([string]$Hex)
@@ -208,6 +216,64 @@ function Set-StepState {
     if ($Detail) { $det.Text = $Detail }
     Pump-Ui
   } catch { }
+}
+
+# ============================================================================
+#  설치 비밀번호 게이트 (실시간 SHA-256 해시 대조)
+# ============================================================================
+#  · 비밀번호 평문은 스크립트·저장소 어디에도 저장하지 않습니다.
+#  · GitHub 의 passcode.sha256 파일을 매번 새로 내려받아(?t=타임스탬프, 캐시 우회)
+#    입력한 비밀번호의 SHA-256 해시와 비교하므로, 그 파일의 값만 바꾸면
+#    setup.ps1 을 수정하지 않고도 즉시 새 비밀번호가 적용됩니다.
+$PasscodeHashUrl = 'https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/passcode.sha256'
+
+function Get-Sha256Hex {
+  param([string]$Text)
+  if ($null -eq $Text) { $Text = '' }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    $hash = $sha.ComputeHash($bytes)
+    return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+  } finally {
+    try { $sha.Dispose() } catch { }
+  }
+}
+
+function Get-PasscodeHash {
+  # GitHub 원본 passcode.sha256 을 캐시 없이 실시간으로 내려받아 64자리 hex 해시를 돌려줍니다.
+  $url = $PasscodeHashUrl + '?t=' + [string]([DateTime]::UtcNow.Ticks)
+  $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 15 -Headers @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
+  $content = ''
+  if ($null -ne $resp) {
+    try {
+      if ($resp.Content -is [byte[]]) { $content = [System.Text.Encoding]::UTF8.GetString($resp.Content) }
+      else { $content = [string]$resp.Content }
+    } catch { $content = '' }
+  }
+  $m = [regex]::Match($content, '(?i)([0-9a-f]{64})')
+  if (-not $m.Success) { return '' }
+  return $m.Groups[1].Value.ToLowerInvariant()
+}
+
+function Test-Passcode {
+  param([string]$Code, [string]$ExpectedHash)
+  if ($null -eq $Code) { return $false }
+  $clean = $Code.Trim()
+  if ($clean.Length -eq 0) { return $false }
+  if ([string]::IsNullOrEmpty($ExpectedHash)) { return $false }
+  return ((Get-Sha256Hex $clean) -eq $ExpectedHash.ToLowerInvariant())
+}
+
+function Read-PasscodeFromConsole {
+  # 리다이렉트된 입력(파이프)이 있으면 그 줄을 읽고, 아니면 콘솔 입력(Read-Host)을 받습니다.
+  try {
+    if ([Console]::IsInputRedirected) {
+      $line = [Console]::ReadLine()
+      if ($null -ne $line) { return [string]$line }
+    }
+  } catch { }
+  try { return [string](Read-Host '설치 비밀번호(코드)를 입력해 주세요') } catch { return '' }
 }
 
 # ============================================================================
@@ -1652,6 +1718,146 @@ function Build-InstallerUi {
   $footer.Controls.Add($btnClose)
   $ui.BtnClose = $btnClose
 
+  # ---------- 설치 비밀번호 게이트 화면 (마법사가 열리면 가장 먼저 표시) ----------
+  #  헤더(0~96) 아래 전체를 덮는 패널이라, 검증을 통과해야만 아래의 5단계 설치 화면이 보입니다.
+  $gate = New-Object System.Windows.Forms.Panel
+  $gate.Location = New-Object System.Drawing.Point(0, 96)
+  $gate.Size = New-Object System.Drawing.Size(820, 544)
+  $gate.BackColor = Get-UiColor '#F1F5F9'
+  $form.Controls.Add($gate)
+  $ui.PasscodePanel = $gate
+
+  $gateCard = New-Object System.Windows.Forms.Panel
+  $gateCard.Location = New-Object System.Drawing.Point(60, 62)
+  $gateCard.Size = New-Object System.Drawing.Size(700, 400)
+  $gateCard.BackColor = [System.Drawing.Color]::White
+  $gateCard.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+  $gate.Controls.Add($gateCard)
+
+  $gateAccent = New-Object System.Windows.Forms.Panel
+  $gateAccent.Location = New-Object System.Drawing.Point(0, 0)
+  $gateAccent.Size = New-Object System.Drawing.Size(698, 4)
+  $gateAccent.BackColor = Get-UiColor '#2563EB'
+  $gateCard.Controls.Add($gateAccent)
+
+  $lblGateKey = New-Object System.Windows.Forms.Label
+  $lblGateKey.Text = 'SECURE INSTALL'
+  $lblGateKey.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]8.5, [System.Drawing.FontStyle]::Bold)
+  $lblGateKey.ForeColor = Get-UiColor '#2563EB'
+  $lblGateKey.BackColor = [System.Drawing.Color]::White
+  $lblGateKey.AutoSize = $true
+  $lblGateKey.Location = New-Object System.Drawing.Point(42, 30)
+  $gateCard.Controls.Add($lblGateKey)
+
+  $lblGateTitle = New-Object System.Windows.Forms.Label
+  $lblGateTitle.Text = '설치 비밀번호(코드)를 입력해 주세요.'
+  $lblGateTitle.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]15.0, [System.Drawing.FontStyle]::Bold)
+  $lblGateTitle.ForeColor = Get-UiColor '#0F172A'
+  $lblGateTitle.BackColor = [System.Drawing.Color]::White
+  $lblGateTitle.AutoSize = $true
+  $lblGateTitle.Location = New-Object System.Drawing.Point(40, 54)
+  $gateCard.Controls.Add($lblGateTitle)
+
+  $lblGateSub = New-Object System.Windows.Forms.Label
+  $lblGateSub.Text = '안내받은 설치 비밀번호를 입력하면 5단계 자동 설치가 바로 시작됩니다.'
+  $lblGateSub.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]9.5)
+  $lblGateSub.ForeColor = Get-UiColor '#64748B'
+  $lblGateSub.BackColor = [System.Drawing.Color]::White
+  $lblGateSub.AutoSize = $true
+  $lblGateSub.Location = New-Object System.Drawing.Point(42, 98)
+  $gateCard.Controls.Add($lblGateSub)
+
+  $lblGateBox = New-Object System.Windows.Forms.Label
+  $lblGateBox.Text = '설치 비밀번호'
+  $lblGateBox.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]8.5, [System.Drawing.FontStyle]::Bold)
+  $lblGateBox.ForeColor = Get-UiColor '#64748B'
+  $lblGateBox.BackColor = [System.Drawing.Color]::White
+  $lblGateBox.AutoSize = $true
+  $lblGateBox.Location = New-Object System.Drawing.Point(42, 138)
+  $gateCard.Controls.Add($lblGateBox)
+
+  $passBox = New-Object System.Windows.Forms.TextBox
+  $passBox.UseSystemPasswordChar = $true
+  $passBox.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]15.0)
+  $passBox.BackColor = Get-UiColor '#F8FAFC'
+  $passBox.ForeColor = Get-UiColor '#0F172A'
+  $passBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+  $passBox.Location = New-Object System.Drawing.Point(42, 160)
+  $passBox.Size = New-Object System.Drawing.Size(614, 38)
+  $passBox.MaxLength = 128
+  $passBox.Add_KeyDown({
+    param($s, $e)
+    try {
+      if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
+        $e.SuppressKeyPress = $true
+        $script:Ui.PasscodeOk.PerformClick()
+      }
+    } catch { }
+  })
+  $gateCard.Controls.Add($passBox)
+  $ui.PasscodeBox = $passBox
+
+  $passErr = New-Object System.Windows.Forms.Label
+  $passErr.Text = ''
+  $passErr.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]9.5, [System.Drawing.FontStyle]::Bold)
+  $passErr.ForeColor = Get-UiColor '#DC2626'
+  $passErr.BackColor = [System.Drawing.Color]::White
+  $passErr.Size = New-Object System.Drawing.Size(614, 24)
+  $passErr.Location = New-Object System.Drawing.Point(42, 206)
+  $gateCard.Controls.Add($passErr)
+  $ui.PasscodeError = $passErr
+
+  $btnPassOk = New-UiButton -Text '확인하고 설치 시작' -X 42 -Y 240 -W 614 -H 54 -Back '#2563EB' -Fore '#FFFFFF' -Size 12.0
+  $btnPassOk.Add_Click({
+    try {
+      $g = $script:Ui
+      $code = [string]$g.PasscodeBox.Text
+      $g.PasscodeOk.Enabled = $false
+      $g.PasscodeOk.Text = '비밀번호 확인 중...'
+      $g.PasscodeError.Text = ''
+      Pump-Ui
+
+      $expected = ''
+      $netError = ''
+      try { $expected = Get-PasscodeHash } catch { $netError = [string]$_.Exception.Message }
+
+      $g.PasscodeOk.Text = '확인하고 설치 시작'
+      $g.PasscodeOk.Enabled = $true
+
+      if ($netError -or [string]::IsNullOrEmpty($expected)) {
+        $g.PasscodeError.Text = '비밀번호 확인 서버에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+        try { $g.PasscodeBox.Focus() } catch { }
+        Pump-Ui
+        return
+      }
+      if (Test-Passcode -Code $code -ExpectedHash $expected) {
+        # 검증 성공 → 즉시 5단계 설치 화면으로 전환
+        $script:PasscodeOk = $true
+        $g.PasscodeError.Text = ''
+        try { $g.PasscodePanel.Visible = $false } catch { }
+        Set-StatusUi '설치를 준비하고 있습니다...' '#334155'
+        Set-ProgressUi 0
+        Pump-Ui
+      } else {
+        $g.PasscodeError.Text = '설치 비밀번호가 올바르지 않습니다. 다시 확인해 주세요.'
+        $g.PasscodeBox.Text = ''
+        try { $g.PasscodeBox.Focus() } catch { }
+        Pump-Ui
+      }
+    } catch { }
+  })
+  $gateCard.Controls.Add($btnPassOk)
+  $ui.PasscodeOk = $btnPassOk
+
+  $btnPassClose = New-UiButton -Text '닫기' -X 556 -Y 314 -W 100 -H 40 -Back '#E2E8F0' -Fore '#475569' -Size 10.0
+  $btnPassClose.Add_Click({ try { $script:Ui.Form.Close() } catch { } })
+  $gateCard.Controls.Add($btnPassClose)
+  $ui.PasscodeClose = $btnPassClose
+
+  # 게이트 패널을 맨 앞으로 올려 설치 화면(진행률·5단계·로그·하단 버튼)을 덮습니다.
+  $gate.BringToFront()
+  $form.Add_Shown({ try { $script:Ui.PasscodeBox.Focus() } catch { } })
+
   $ui.ActionMode = 'busy'
   $ui.Recheck = $false
   $ui.TailscalePath = ''
@@ -2196,6 +2402,24 @@ Log '=== restart done ==='
 if ($Headless -or (-not $script:IsWin)) {
   # 헤드리스(CLI) 설치 - GUI 없이 콘솔에서 진행
   try {
+    # --- 설치 비밀번호 게이트 (Headless) ---
+    #  -Passcode 가 있으면 그대로 검증하고, 없으면 콘솔에서 입력받습니다.
+    $code = [string]$Passcode
+    if ([string]::IsNullOrEmpty($code)) { $code = Read-PasscodeFromConsole }
+
+    $expected = ''
+    $netError = ''
+    try { $expected = Get-PasscodeHash } catch { $netError = [string]$_.Exception.Message }
+    if ($netError -or [string]::IsNullOrEmpty($expected)) {
+      Write-ErrMsg ('설치 비밀번호를 확인하지 못했습니다 (passcode.sha256 다운로드 실패): ' + $netError)
+      exit 1
+    }
+    if (-not (Test-Passcode -Code $code -ExpectedHash $expected)) {
+      Write-ErrMsg '설치 비밀번호가 올바르지 않습니다. 다시 확인해 주세요.'
+      exit 1
+    }
+    Write-Ok '설치 비밀번호 확인 완료'
+
     $r = Invoke-PickleBridgeInstall -Interactive $false
     if ($r -and $r.Ok) { exit 0 } else { exit 1 }
   } catch {
@@ -2204,28 +2428,38 @@ if ($Headless -or (-not $script:IsWin)) {
     exit 1
   }
 } else {
-  # GUI 설치 마법사 (기본)
+  # GUI 설치 마법사 (기본) — 마법사가 열리면 설치 전에 비밀번호 입력 화면(게이트)을 먼저 표시합니다.
   $form = $null
   try {
+    $script:PasscodeOk = $false
     $form = Build-InstallerUi
     $form.Show()
     Pump-Ui
 
-    try {
-      $script:InstallResult = Invoke-PickleBridgeInstall -Interactive $true
-      if ($script:InstallResult -and $script:InstallResult.Ok) {
-        Show-CompletionUi -Result $script:InstallResult
-      } elseif ($null -ne $script:Ui -and $script:Ui.ActionMode -eq 'busy') {
+    # 1) 비밀번호 입력 화면: 검증을 통과해야만 설치 화면으로 넘어갑니다.
+    while ((-not $script:PasscodeOk) -and (-not $script:UiClosed)) {
+      try { [System.Windows.Forms.Application]::DoEvents() } catch { break }
+      Start-Sleep -Milliseconds 40
+    }
+
+    if ($script:PasscodeOk -and (-not $script:UiClosed)) {
+      # 2) 검증 성공 → 즉시 5단계 설치 화면으로 전환되어 자동 설치 시작
+      try {
+        $script:InstallResult = Invoke-PickleBridgeInstall -Interactive $true
+        if ($script:InstallResult -and $script:InstallResult.Ok) {
+          Show-CompletionUi -Result $script:InstallResult
+        } elseif ($null -ne $script:Ui -and $script:Ui.ActionMode -eq 'busy') {
+          Set-ActionButtons -Mode 'failed'
+        }
+      } catch [System.OperationCanceledException] {
+        # 사용자가 설치 창을 닫음 -> 조용히 종료
+      } catch {
+        $msg = [string]$_.Exception.Message
+        Write-ErrMsg $msg
+        Set-StatusUi ('설치 중 오류: ' + $msg) '#DC2626'
+        Set-StepState $script:CurrentStep 'error' ('오류: ' + $msg)
         Set-ActionButtons -Mode 'failed'
       }
-    } catch [System.OperationCanceledException] {
-      # 사용자가 설치 창을 닫음 -> 조용히 종료
-    } catch {
-      $msg = [string]$_.Exception.Message
-      Write-ErrMsg $msg
-      Set-StatusUi ('설치 중 오류: ' + $msg) '#DC2626'
-      Set-StepState $script:CurrentStep 'error' ('오류: ' + $msg)
-      Set-ActionButtons -Mode 'failed'
     }
 
     # 사용자가 창을 닫을 때까지 메시지 루프 유지
