@@ -289,7 +289,7 @@ function Test-IsAdmin {
 
 function Backup-Existing {
   param([string]$Dir)
-  $names = @('pc-bridge.ps1', 'watch-bridge.ps1', 'restart-bridge.ps1', 'token.txt', 'public-url.txt', 'AI-연결정보.txt')
+  $names = @('pc-bridge.ps1', 'watch-bridge.ps1', 'restart-bridge.ps1', 'diagnose-bridge.ps1', '브릿지-점검-복구.bat', 'token.txt', 'public-url.txt', 'AI-연결정보.txt')
   $existing = @()
   foreach ($n in $names) {
     if (Test-Path (Join-Path $Dir $n)) { $existing += $n }
@@ -314,6 +314,27 @@ function New-BridgeToken {
   }
   $hex = -join ($bytes | ForEach-Object { $_.ToString('x2') })
   return $hex
+}
+
+function New-DesktopShortcut {
+  param([string]$BatPath, [string]$Dir)
+  if (-not $script:IsWin) { return '' }
+  try {
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if (-not $desktop) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
+    if (-not (Test-Path $desktop)) { return '' }
+    $lnk = Join-Path $desktop ('내 PC 브릿지 점검·복구.lnk')
+    $sh = New-Object -ComObject WScript.Shell
+    $sc = $sh.CreateShortcut($lnk)
+    $sc.TargetPath = $BatPath
+    $sc.WorkingDirectory = $Dir
+    $sc.WindowStyle = 7
+    $sc.Description = 'Pickle PC Bridge 자가진단 · 원클릭 복구'
+    try { $sc.IconLocation = 'powershell.exe,0' } catch { }
+    $sc.Save()
+    if (Test-Path $lnk) { return $lnk }
+  } catch { }
+  return ''
 }
 
 function Find-Tailscale {
@@ -885,25 +906,40 @@ function Invoke-PickleBridgeInstall {
   $pcBridgePath = Join-Path $Root 'pc-bridge.ps1'
   $watchdogPath = Join-Path $Root 'watch-bridge.ps1'
   $restartPath  = Join-Path $Root 'restart-bridge.ps1'
+  $diagPath     = Join-Path $Root 'diagnose-bridge.ps1'
+  $batPath      = Join-Path $Root '브릿지-점검-복구.bat'
 
   # 내부 핸들러 here-string 의 닫는 줄(@@HERE_STRING_END@@)을 원래의 '@ 로 되돌립니다.
   # 템플릿의 기본 경로(C:\pickle-bridge)는 현재 설치 경로($Root)로 치환됩니다.
   $pcBridgeText = $PcBridgeTemplate.Replace('@@HERE_STRING_END@@', "'@").Replace('C:\pickle-bridge', $Root)
   $watchdogText = $WatchdogTemplate.Replace('C:\pickle-bridge', $Root)
   $restartText  = $RestartTemplate.Replace('C:\pickle-bridge', $Root)
+  $diagText     = $DiagnoseTemplate.Replace('C:\pickle-bridge', $Root)
+  $batText      = $BatTemplate.Replace('C:\pickle-bridge', $Root).Replace("`r`n", "`n").Replace("`n", "`r`n")
   if (-not $pcBridgeText.EndsWith("`n")) { $pcBridgeText += "`r`n" }
   if (-not $watchdogText.EndsWith("`n")) { $watchdogText += "`r`n" }
   if (-not $restartText.EndsWith("`n"))  { $restartText  += "`r`n" }
+  if (-not $diagText.EndsWith("`n"))     { $diagText     += "`r`n" }
+  if (-not $batText.EndsWith("`r`n"))    { $batText      += "`r`n" }
 
   [System.IO.File]::WriteAllText($pcBridgePath, $pcBridgeText, $utf8bom)
   [System.IO.File]::WriteAllText($watchdogPath, $watchdogText, $utf8bom)
   [System.IO.File]::WriteAllText($restartPath, $restartText, $utf8bom)
+  [System.IO.File]::WriteAllText($diagPath, $diagText, $utf8bom)
+  [System.IO.File]::WriteAllText($batPath, $batText, $utf8nobom)
 
-  Write-Ok ('pc-bridge.ps1      (v2.1, ' + $pcBridgeText.Length + '자)')
+  Write-Ok ('pc-bridge.ps1      (v2.1 + CORS, ' + $pcBridgeText.Length + '자)')
   Write-Ok ('watch-bridge.ps1   (2분 워치독, ' + $watchdogText.Length + '자)')
   Write-Ok ('restart-bridge.ps1 (무중단 재기동, ' + $restartText.Length + '자)')
+  Write-Ok ('diagnose-bridge.ps1 (자가진단·복구 GUI, ' + $diagText.Length + '자)')
+  Write-Ok ('브릿지-점검-복구.bat  (실행 런처)')
+
+  $lnkPath = New-DesktopShortcut -BatPath $batPath -Dir $Root
+  if ($lnkPath) { Write-Ok ('바탕화면 바로가기: ' + $lnkPath) }
+  else { Write-Info '바탕화면 바로가기는 만들지 못했습니다 — 필요하면 브릿지-점검-복구.bat 를 직접 실행하세요.' }
+
   Set-ProgressUi 40
-  Set-StepState 2 'done' 'v2.1 엔진 · 워치독 · 재기동 스크립트 배치 완료'
+  Set-StepState 2 'done' 'v2.1 엔진 · 워치독 · 자가진단·복구 도구 배치 완료'
 
   # ------------------------------------------------------------------ 3/5
   Set-StepState 3 'active'
@@ -1880,11 +1916,14 @@ function Build-InstallerUi {
 # ============================================================================
 $PcBridgeTemplate = @'
 param([int]$Port = 8787)
-# Pickle PC bridge v2.1
+# Pickle PC bridge v2.1 (CORS enabled for the phone monitor page monitor.html)
 #  - multi-threaded accept + runspace pool (32) so /ping and /lock never block
 #  - /exec is serialized by default via SemaphoreSlim(1,1) so concurrent callers
 #    (e.g. several AIs sharing this PC) queue cleanly instead of colliding on UI/Edge/KakaoTalk
 #  - optional body fields: "owner":"my-ai", "nolock":true, "waitSec":60
+#  - every response carries Access-Control-Allow-Origin: * and the matching preflight
+#    headers; OPTIONS is answered 204 No Content WITHOUT authentication so a browser
+#    page (monitor.html on GitHub Pages) can call GET /ping and GET /lock directly
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
@@ -1895,6 +1934,7 @@ $Token      = (Get-Content (Join-Path $Root "token.txt") -Raw).Trim()
 $DefTimeout = 180
 $MaxTimeout = 900
 $PoolSize   = 32
+$BridgeVersion = "2.1"
 $ExecLock   = New-Object System.Threading.SemaphoreSlim(1, 1)
 $LockState  = [hashtable]::Synchronized(@{ busy = $false; owner = ""; since = ""; cmd = "" })
 
@@ -1903,10 +1943,19 @@ function Write-Log([string]$m) {
 }
 
 $handler = @'
-param($ctx, $Token, $DefTimeout, $MaxTimeout, $LogFile, $ExecLock, $LockState)
+param($ctx, $Token, $DefTimeout, $MaxTimeout, $LogFile, $ExecLock, $LockState, $BridgeVersion)
+
+function Add-Cors($res) {
+  try {
+    $res.Headers["Access-Control-Allow-Origin"] = "*"
+    $res.Headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+    $res.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+  } catch { }
+}
 
 function Send-Json($res, [int]$code, $obj) {
   try {
+    Add-Cors $res
     $json = $obj | ConvertTo-Json -Depth 6 -Compress
     $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
     $res.StatusCode = $code
@@ -1925,10 +1974,21 @@ $req = $ctx.Request
 $res = $ctx.Response
 try {
   $path = $req.Url.AbsolutePath
+
+  # CORS preflight: answered immediately, without authentication, for every path
+  if ($req.HttpMethod -eq "OPTIONS") {
+    try {
+      Add-Cors $res
+      $res.StatusCode = 204
+      $res.OutputStream.Close()
+    } catch { }
+    return
+  }
+
   if ($req.Headers["Authorization"] -ne ("Bearer " + $Token)) { Send-Json $res 401 @{ok=$false;error="unauthorized"}; return }
 
   if ($req.HttpMethod -eq "GET" -and $path -eq "/ping") {
-    Send-Json $res 200 @{ok=$true;host=$env:COMPUTERNAME;user=$env:USERNAME;os=[System.Environment]::OSVersion.VersionString;time=(Get-Date).ToString("s");busy=$LockState.busy;owner=$LockState.owner}
+    Send-Json $res 200 @{ok=$true;version=$BridgeVersion;host=$env:COMPUTERNAME;user=$env:USERNAME;os=[System.Environment]::OSVersion.VersionString;time=(Get-Date).ToString("s");busy=$LockState.busy;owner=$LockState.owner}
     return
   }
 
@@ -2050,7 +2110,7 @@ while ($listener.IsListening) {
   try {
     $ps = [powershell]::Create()
     $ps.RunspacePool = $pool
-    [void]$ps.AddScript($handler).AddArgument($ctx).AddArgument($Token).AddArgument($DefTimeout).AddArgument($MaxTimeout).AddArgument($LogFile).AddArgument($ExecLock).AddArgument($LockState)
+    [void]$ps.AddScript($handler).AddArgument($ctx).AddArgument($Token).AddArgument($DefTimeout).AddArgument($MaxTimeout).AddArgument($LogFile).AddArgument($ExecLock).AddArgument($LockState).AddArgument($BridgeVersion)
     $h = $ps.BeginInvoke()
     [void]$running.Add([pscustomobject]@{ PS = $ps; Handle = $h })
   } catch {
@@ -2395,6 +2455,734 @@ if ($ok) {
 Log '=== restart done ==='
 '@
 
+
+
+# ============================================================================
+#  자가진단·복구 도구 (diagnose-bridge.ps1) 와 실행 런처 (브릿지-점검-복구.bat) 템플릿
+#  설치 시 C:\pickle-bridge\ 로 저장되고, 바탕화면에 바로가기를 만듭니다.
+# ============================================================================
+$DiagnoseTemplate = @'
+param([switch]$Headless)
+
+# ============================================================================
+#  BuilderStudioLab · Pickle PC Bridge - 자가진단 · 원클릭 복구 (diagnose-bridge.ps1)
+#  - 4가지 자동 점검: ① 브릿지 엔진 프로세스 ② 작업 스케줄러 ③ Tailscale 로그인·Funnel
+#    ④ 로컬·공개 /ping, /lock 응답
+#  - 버튼: [🔄 다시 점검] [🔧 원클릭 복구 실행] [📋 연결 정보 다시 복사] [닫기]
+#  - 콘솔 점검:  powershell -NoProfile -ExecutionPolicy Bypass -File diagnose-bridge.ps1 -Headless
+# ============================================================================
+$ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
+$Root          = 'C:\pickle-bridge'
+$Port          = 8787
+$LocalBase     = 'http://127.0.0.1:' + $Port
+$TaskBridge    = 'PicklePCBridge'
+$TaskWatchdog  = 'PicklePCWatchdog'
+$BridgeVersion = 'v2.1'
+$InfoFile      = Join-Path $Root 'AI-연결정보.txt'
+
+$script:DiagUi     = $null
+$script:DiagClosed = $false
+$script:DiagBusy   = $false
+
+# ---------------------------------------------------------------- 공통 도우미
+function Get-DiagColor {
+  param([string]$Hex)
+  try { return [System.Drawing.ColorTranslator]::FromHtml($Hex) } catch { return [System.Drawing.Color]::Black }
+}
+
+function Pump-Diag {
+  try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+}
+
+function Get-DiagToken {
+  try {
+    $p = Join-Path $Root 'token.txt'
+    if (-not (Test-Path $p)) { return '' }
+    return ([string](Get-Content $p -Raw)).Trim()
+  } catch { return '' }
+}
+
+function Get-DiagPublicBase {
+  try {
+    $p = Join-Path $Root 'public-url.txt'
+    if (Test-Path $p) {
+      $u = ([string](Get-Content $p -Raw)).Trim()
+      if ($u -match '^https?://[A-Za-z0-9\.\-]+') { return $u.TrimEnd('/') }
+    }
+  } catch { }
+  return ''
+}
+
+function Find-DiagTailscale {
+  $cands = @()
+  if ($env:ProgramFiles) { $cands += (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe') }
+  $pf86 = ${env:ProgramFiles(x86)}
+  if ($pf86) { $cands += (Join-Path $pf86 'Tailscale\tailscale.exe') }
+  foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+  try {
+    $cmd = Get-Command 'tailscale.exe' -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+  } catch { }
+  return $null
+}
+
+function Get-DiagBridgePids {
+  $pids = @()
+  try {
+    $pids = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.CommandLine -like '*-File*pc-bridge.ps1*' -and $_.CommandLine -notlike '*watch-bridge*' -and $_.CommandLine -notlike '*restart-bridge*' } |
+      Select-Object -ExpandProperty ProcessId)
+  } catch { }
+  return $pids
+}
+
+function Invoke-DiagGet {
+  param([string]$Url, [string]$Token, [int]$TimeoutSec = 5)
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $r = @{ Ok = $false; Status = 0; Body = ''; Ms = 0; Error = ''; Json = $null }
+  try {
+    $resp = Invoke-WebRequest -Uri $Url -Headers @{ Authorization = ('Bearer ' + $Token) } -TimeoutSec $TimeoutSec -UseBasicParsing -ErrorAction Stop
+    $r.Status = [int]$resp.StatusCode
+    $r.Body = [string]$resp.Content
+    $r.Ok = (($r.Status -ge 200) -and ($r.Status -lt 300))
+    try { if ($r.Body) { $r.Json = $r.Body | ConvertFrom-Json } } catch { }
+  } catch {
+    $r.Error = [string]$_.Exception.Message
+    try {
+      if ($_.Exception.Response -and $_.Exception.Response.StatusCode) { $r.Status = [int]$_.Exception.Response.StatusCode }
+    } catch { }
+    if (($r.Status -eq 0) -and ($r.Error -match 'HTTP (\d{3})')) { try { $r.Status = [int]$Matches[1] } catch { } }
+  }
+  $sw.Stop()
+  $r.Ms = [int]$sw.ElapsedMilliseconds
+  return $r
+}
+
+function Format-DiagElapsed {
+  param([string]$Since)
+  try {
+    $t0 = [datetime]::Parse($Since)
+    $sec = [int][Math]::Max(0, ((Get-Date) - $t0).TotalSeconds)
+    if ($sec -ge 3600) { return ([int][Math]::Floor($sec / 3600)).ToString() + '시간 ' + [int][Math]::Floor(($sec % 3600) / 60).ToString() + '분' }
+    if ($sec -ge 60) { return [int][Math]::Floor($sec / 60).ToString() + '분 ' + ($sec % 60).ToString() + '초' }
+    return $sec.ToString() + '초'
+  } catch { return '' }
+}
+
+# ---------------------------------------------------------------- 4가지 점검
+function Get-DiagCheck1 {
+  $pids = Get-DiagBridgePids
+  $pcFile = Join-Path $Root 'pc-bridge.ps1'
+  if ($pids.Count -gt 0) {
+    $d = '실행 중 · PID ' + ($pids -join ', ') + ' · pc-bridge.ps1 (' + $BridgeVersion + ')'
+    if (-not (Test-Path $pcFile)) { $d = '실행 중 · PID ' + ($pids -join ', ') + ' · pc-bridge.ps1 파일 없음' }
+    return [pscustomobject]@{ Id = 1; Title = '브릿지 엔진 프로세스'; Ok = $true; Detail = $d }
+  }
+  if (-not (Test-Path $pcFile)) {
+    $why = '브릿지 프로세스가 없고 ' + $pcFile + ' 파일도 없습니다. setup.ps1을 다시 실행해 주세요.'
+  } else {
+    $why = '브릿지 프로세스가 실행 중이 아닙니다. [원클릭 복구 실행]으로 다시 시작하세요.'
+  }
+  return [pscustomobject]@{ Id = 1; Title = '브릿지 엔진 프로세스'; Ok = $false; Detail = $why }
+}
+
+function Get-DiagCheck2 {
+  $details = @()
+  $ok = $true
+  $missing = $false
+  $disabled = $false
+  foreach ($nm in @($TaskBridge, $TaskWatchdog)) {
+    $t = $null
+    try { $t = Get-ScheduledTask -TaskName $nm -ErrorAction SilentlyContinue } catch { $t = $null }
+    if ($null -eq $t) { $ok = $false; $missing = $true; $details += ($nm + ': 없음'); continue }
+    $st = ''
+    try { $st = [string]$t.State } catch { }
+    if ($st -eq 'Disabled') { $ok = $false; $disabled = $true; $details += ($nm + ': 사용 안 함(Disabled)') }
+    elseif ($st -eq 'Running') { $details += ($nm + ': 실행 중') }
+    elseif ($st -eq 'Ready') { $details += ($nm + ': 등록·대기(Ready)') }
+    elseif ($st) { $details += ($nm + ': ' + $st) }
+    else { $details += ($nm + ': 등록됨') }
+  }
+  $detail = ($details -join ' · ')
+  if ($missing) { $detail = $detail + ' — setup.ps1을 다시 실행해 작업을 다시 등록하세요' }
+  elseif ($disabled) { $detail = $detail + ' — [원클릭 복구 실행]으로 다시 사용으로 바꿉니다' }
+  return [pscustomobject]@{ Id = 2; Title = '작업 스케줄러 등록·상태'; Ok = $ok; Detail = $detail }
+}
+
+function Get-DiagCheck3 {
+  $ts = Find-DiagTailscale
+  if (-not $ts) {
+    return [pscustomobject]@{ Id = 3; Title = 'Tailscale 로그인 · Funnel'; Ok = $false; Detail = 'Tailscale을 찾을 수 없습니다. 설치되어 있는지 확인해 주세요.' }
+  }
+  $state = ''
+  $dns = ''
+  try {
+    $raw = (& $ts status --json 2>$null | Out-String)
+    if ($raw -and $raw.Trim()) {
+      try {
+        $j = $raw | ConvertFrom-Json
+        if ($j -and $j.BackendState) { $state = [string]$j.BackendState }
+        if ($j -and $j.Self -and $j.Self.DNSName) { $dns = ([string]$j.Self.DNSName).Trim().TrimEnd('.') }
+      } catch { }
+    }
+  } catch { }
+  if (-not $state) {
+    try {
+      $txt = (& $ts status 2>&1 | Out-String)
+      if ($txt -match 'Logged out|NeedsLogin|NoState|stopped|not running') { $state = 'NeedsLogin' }
+      elseif ($txt -match '100\.') { $state = 'Running' }
+    } catch { }
+  }
+  $funnelOn = $false
+  $funnelUrl = ''
+  try {
+    $f = (& $ts funnel status 2>&1 | Out-String)
+    if ($f -match ('127\.0\.0\.1:' + $Port)) { $funnelOn = $true }
+    $m = [regex]::Match($f, 'https://[A-Za-z0-9\.\-]+\.ts\.net')
+    if ($m.Success) { $funnelUrl = $m.Value }
+  } catch { }
+  if ($state -eq 'Running') {
+    if ($funnelOn) {
+      $who = ''
+      if ($dns) { $who = $dns + ' · ' }
+      $u = ''
+      if ($funnelUrl) { $u = ' · ' + $funnelUrl }
+      return [pscustomobject]@{ Id = 3; Title = 'Tailscale 로그인 · Funnel'; Ok = $true; Detail = ('로그인됨 · ' + $who + 'Funnel ON → 127.0.0.1:' + $Port + $u) }
+    }
+    return [pscustomobject]@{ Id = 3; Title = 'Tailscale 로그인 · Funnel'; Ok = $false; Detail = 'Tailscale 로그인은 되어 있지만 Funnel이 꺼져 있습니다 — [원클릭 복구 실행]으로 재연결하세요.' }
+  }
+  $stTxt = ''
+  if ($state) { $stTxt = ' (' + $state + ')' }
+  return [pscustomobject]@{ Id = 3; Title = 'Tailscale 로그인 · Funnel'; Ok = $false; Detail = ('Tailscale 로그인이 필요합니다' + $stTxt + ' — Tailscale 앱에서 로그인하세요.') }
+}
+
+function Get-DiagCheck4 {
+  $token = Get-DiagToken
+  $pub = Get-DiagPublicBase
+  if (-not $token) {
+    return [pscustomobject]@{ Id = 4; Title = '로컬 · 공개 /ping, /lock 응답'; Ok = $false; Detail = ('token.txt를 읽지 못했습니다 (' + (Join-Path $Root 'token.txt') + ') — 설치 폴더를 확인하세요.') }
+  }
+  if (-not $pub) {
+    $ts = Find-DiagTailscale
+    if ($ts) {
+      try {
+        $f = (& $ts funnel status 2>&1 | Out-String)
+        $m = [regex]::Match($f, 'https://[A-Za-z0-9\.\-]+\.ts\.net')
+        if ($m.Success) { $pub = $m.Value }
+      } catch { }
+    }
+  }
+  $local = Invoke-DiagGet -Url ($LocalBase + '/ping') -Token $token -TimeoutSec 4
+  $lock = $null
+  if ($local.Ok) { $lock = Invoke-DiagGet -Url ($LocalBase + '/lock') -Token $token -TimeoutSec 4 }
+  $pubRes = $null
+  if ($pub) { $pubRes = Invoke-DiagGet -Url ($pub + '/ping') -Token $token -TimeoutSec 8 }
+
+  $parts = @()
+  if ($local.Ok) { $parts += ('로컬 200 (' + $local.Ms + 'ms)') }
+  elseif ($local.Status -eq 401) { $parts += '로컬 401 토큰 불일치' }
+  else { $parts += '로컬 응답 없음' }
+
+  if (-not $pub) { $parts += '공개 주소 없음 (public-url.txt)' }
+  elseif ($pubRes -and $pubRes.Ok) { $parts += ('공개 200 (' + $pubRes.Ms + 'ms)') }
+  elseif ($pubRes -and $pubRes.Status -eq 401) { $parts += '공개 401 토큰 불일치' }
+  else { $parts += ('공개 응답 없음 (' + $pub + ')') }
+
+  $lockOk = $false
+  if ($lock -and $lock.Ok) {
+    $lockOk = $true
+    $busy = $false
+    $owner = ''
+    $since = ''
+    try {
+      if ($lock.Json) {
+        if ($lock.Json.PSObject.Properties['busy']) { $busy = [bool]$lock.Json.busy }
+        if ($lock.Json.PSObject.Properties['owner']) { $owner = [string]$lock.Json.owner }
+        if ($lock.Json.PSObject.Properties['since']) { $since = [string]$lock.Json.since }
+      }
+    } catch { }
+    if ($busy) {
+      $el = Format-DiagElapsed $since
+      if ($el) { $el = ', ' + $el + ' 경과' }
+      if (-not $owner) { $owner = '?' }
+      $parts += ('/lock 작업 중 (owner: ' + $owner + $el + ')')
+    } else {
+      $parts += '/lock 대기 중'
+    }
+  } elseif ($local.Ok) {
+    if ($lock -and $lock.Status -eq 401) { $parts += '/lock 401 토큰 불일치' } else { $parts += '/lock 응답 없음' }
+  } else {
+    $parts += '/lock 확인 불가'
+  }
+
+  $ok = ($local.Ok -and ($null -ne $pubRes) -and $pubRes.Ok -and $lockOk)
+  $detail = ($parts -join ' · ')
+  if (-not $ok) { $detail = $detail + ' — [원클릭 복구 실행]으로 브릿지·Funnel을 다시 연결하세요.' }
+  return [pscustomobject]@{ Id = 4; Title = '로컬 · 공개 /ping, /lock 응답'; Ok = $ok; Detail = $detail }
+}
+
+function Get-DiagAll {
+  param($Ui = $null)
+  $checks = @('Get-DiagCheck1', 'Get-DiagCheck2', 'Get-DiagCheck3', 'Get-DiagCheck4')
+  $results = @()
+  $n = 0
+  foreach ($fn in $checks) {
+    $n++
+    if ($Ui) { try { Set-DiagCardPending $Ui $n } catch { } }
+    Pump-Diag
+    $r = $null
+    try { $r = & $fn } catch { $r = [pscustomobject]@{ Id = $n; Title = '점검 ' + $n; Ok = $false; Detail = ('점검 중 오류: ' + $_.Exception.Message) } }
+    if ($null -eq $r) { $r = [pscustomobject]@{ Id = $n; Title = '점검 ' + $n; Ok = $false; Detail = '점검 결과가 없습니다.' } }
+    $results += $r
+    if ($Ui) { try { Set-DiagCardResult $Ui $n $r } catch { } }
+    Pump-Diag
+  }
+  return $results
+}
+
+# ---------------------------------------------------------------- 원클릭 복구
+function Invoke-DiagRepair {
+  param([scriptblock]$OnStep = $null)
+  $say = { param([string]$m) if ($null -ne $OnStep) { try { & $OnStep $m } catch { } } }
+
+  # 1) 작업 스케줄러 작업이 사용 안 함이면 다시 사용
+  & $say '작업 스케줄러 상태 확인...'
+  foreach ($nm in @($TaskBridge, $TaskWatchdog)) {
+    try { Enable-ScheduledTask -TaskName $nm -ErrorAction SilentlyContinue | Out-Null } catch { }
+  }
+
+  # 2) Tailscale 서비스 확인
+  & $say 'Tailscale 서비스 확인...'
+  try {
+    $svc = Get-Service -Name 'Tailscale' -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -ne 'Running') {
+      & $say 'Tailscale 서비스 시작...'
+      try { Start-Service -Name 'Tailscale' -ErrorAction Stop; Start-Sleep -Seconds 3 } catch { }
+    }
+  } catch { }
+
+  # 3) 브릿지 재시작 (restart-bridge.ps1 우선, 없으면 작업 스케줄러/직접 실행)
+  $restartPath  = Join-Path $Root 'restart-bridge.ps1'
+  $pcBridgePath = Join-Path $Root 'pc-bridge.ps1'
+  if (Test-Path $restartPath) {
+    & $say '브릿지 재시작 중 (restart-bridge.ps1)...'
+    try {
+      $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $restartPath) -WindowStyle Hidden -PassThru
+      $deadline = (Get-Date).AddSeconds(150)
+      while ($p -and (-not $p.HasExited) -and ((Get-Date) -lt $deadline)) {
+        Pump-Diag
+        Start-Sleep -Milliseconds 150
+      }
+    } catch { }
+  } else {
+    & $say '작업 스케줄러로 브릿지 재시작...'
+    try {
+      try { Stop-ScheduledTask -TaskName $TaskBridge -ErrorAction SilentlyContinue } catch { }
+      $pids = Get-DiagBridgePids
+      foreach ($procId in $pids) { try { & taskkill.exe /F /PID $procId 2>&1 | Out-Null } catch { } }
+      Start-Sleep -Milliseconds 500
+      $started = $false
+      try { Start-ScheduledTask -TaskName $TaskBridge -ErrorAction Stop; $started = $true } catch { }
+      if ((-not $started) -and (Test-Path $pcBridgePath)) {
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $pcBridgePath) -WindowStyle Hidden | Out-Null
+      }
+    } catch { }
+    & $say '브릿지 응답 대기 중...'
+    $tk = Get-DiagToken
+    for ($i = 0; $i -lt 30; $i++) {
+      Pump-Diag
+      if ($tk) {
+        $r = Invoke-DiagGet -Url ($LocalBase + '/ping') -Token $tk -TimeoutSec 3
+        if ($r.Ok) { break }
+      }
+      Start-Sleep -Seconds 2
+    }
+  }
+
+  # 4) Tailscale Funnel 재연결
+  & $say 'Tailscale Funnel 재연결 중...'
+  try {
+    $ts = Find-DiagTailscale
+    if ($ts) {
+      try { $fo = (& $ts funnel --bg $Port 2>&1 | Out-String) } catch { }
+    }
+  } catch { }
+
+  & $say '재점검 준비...'
+  Start-Sleep -Milliseconds 300
+}
+
+# ---------------------------------------------------------------- GUI
+function Set-DiagButtonEmoji {
+  param($Button, [string]$Size = '')
+  if ($null -eq $Button) { return }
+  try {
+    $pt = [float]$Button.Font.Size
+    if ($Size) { try { $pt = [float]$Size } catch { } }
+    $Button.Font = New-Object System.Drawing.Font('Segoe UI Emoji', $pt, [System.Drawing.FontStyle]::Bold)
+    $Button.UseCompatibleTextRendering = $true
+  } catch { }
+}
+
+function New-DiagButton {
+  param([string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Back = '#2563EB', [string]$Fore = '#FFFFFF', [double]$Size = 10.5)
+  $b = New-Object System.Windows.Forms.Button
+  $b.Text = $Text
+  $b.Location = New-Object System.Drawing.Point($X, $Y)
+  $b.Size = New-Object System.Drawing.Size($W, $H)
+  $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+  $b.FlatAppearance.BorderSize = 0
+  $b.BackColor = Get-DiagColor $Back
+  $b.ForeColor = Get-DiagColor $Fore
+  $b.FlatAppearance.MouseOverBackColor = Get-DiagColor $Back
+  $b.FlatAppearance.MouseDownBackColor = Get-DiagColor $Back
+  $b.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]$Size, [System.Drawing.FontStyle]::Bold)
+  $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+  $b.UseVisualStyleBackColor = $false
+  return $b
+}
+
+function Copy-DiagText {
+  param([string]$Text)
+  if ([string]::IsNullOrEmpty($Text)) { return $false }
+  try { [System.Windows.Forms.Clipboard]::SetText($Text); return $true } catch { }
+  try { Set-Clipboard -Value $Text -ErrorAction Stop; return $true } catch { }
+  try {
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Text))
+    $cmd = "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetText([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + $b64 + "')))"
+    $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
+    & powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -EncodedCommand $enc 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { return $true }
+  } catch { }
+  return $false
+}
+
+function Set-DiagBusy {
+  param($Ui, [bool]$Busy)
+  $script:DiagBusy = $Busy
+  if ($null -eq $Ui) { return }
+  try {
+    $Ui.BtnRecheck.Enabled = (-not $Busy)
+    $Ui.BtnRepair.Enabled = (-not $Busy)
+    $Ui.BtnCopy.Enabled = (-not $Busy)
+  } catch { }
+}
+
+function Set-DiagCardPending {
+  param($Ui, [int]$Index)
+  try {
+    $c = $Ui.Cards[$Index - 1]
+    $c.Bar.BackColor = Get-DiagColor '#2563EB'
+    $c.Badge.Text = '확인 중'
+    $c.Badge.BackColor = Get-DiagColor '#2563EB'
+    $c.Detail.Text = '점검 중...'
+    $c.Detail.ForeColor = Get-DiagColor '#64748B'
+  } catch { }
+}
+
+function Set-DiagCardResult {
+  param($Ui, [int]$Index, $Result)
+  try {
+    $c = $Ui.Cards[$Index - 1]
+    if ($Result.Ok) {
+      $c.Bar.BackColor = Get-DiagColor '#16A34A'
+      $c.Badge.Text = '정상'
+      $c.Badge.BackColor = Get-DiagColor '#16A34A'
+      $c.Detail.ForeColor = Get-DiagColor '#475569'
+    } else {
+      $c.Bar.BackColor = Get-DiagColor '#DC2626'
+      $c.Badge.Text = '오류·주의'
+      $c.Badge.BackColor = Get-DiagColor '#DC2626'
+      $c.Detail.ForeColor = Get-DiagColor '#B91C1C'
+    }
+    $c.Detail.Text = [string]$Result.Detail
+    $c.Title.Text = [string]$Result.Title
+  } catch { }
+}
+
+function Update-DiagAll {
+  param($Ui)
+  if ($null -eq $Ui) { return @() }
+  Set-DiagBusy $Ui $true
+  try {
+    $Ui.StatusLabel.Text = '점검 중...'
+    $Ui.StatusLabel.ForeColor = Get-DiagColor '#2563EB'
+  } catch { }
+  Pump-Diag
+  $results = @(Get-DiagAll -Ui $Ui)
+  $okCount = @($results | Where-Object { $_.Ok }).Count
+  $stamp = Get-Date -Format 'HH:mm:ss'
+  try {
+    if ($okCount -eq $results.Count) {
+      $Ui.StatusLabel.Text = ('마지막 점검 ' + $stamp + ' · 정상 ' + $okCount + '/' + $results.Count + ' — 모든 점검이 정상입니다')
+      $Ui.StatusLabel.ForeColor = Get-DiagColor '#16A34A'
+    } else {
+      $Ui.StatusLabel.Text = ('마지막 점검 ' + $stamp + ' · 정상 ' + $okCount + '/' + $results.Count + ' — [원클릭 복구 실행]으로 복구하세요')
+      $Ui.StatusLabel.ForeColor = Get-DiagColor '#DC2626'
+    }
+  } catch { }
+  Set-DiagBusy $Ui $false
+  Pump-Diag
+  return $results
+}
+
+function New-DiagnoseUi {
+  try { [void][System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') } catch { }
+  try { [void][System.Reflection.Assembly]::LoadWithPartialName('System.Drawing') } catch { }
+  try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch { }
+
+  $ui = @{ Cards = @(); Results = @() }
+  $ui.Form = New-Object System.Windows.Forms.Form
+  $ui.Form.Text = 'BuilderStudioLab · 내 PC 브릿지 점검·복구'
+  $ui.Form.ClientSize = New-Object System.Drawing.Size(820, 640)
+  $ui.Form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+  $ui.Form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
+  $ui.Form.MaximizeBox = $false
+  $ui.Form.BackColor = Get-DiagColor '#F1F5F9'
+  $ui.Form.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]9.0)
+  $ui.Form.Add_FormClosing({ param($s, $e) $script:DiagClosed = $true })
+
+  # ---------- Header ----------
+  $header = New-Object System.Windows.Forms.Panel
+  $header.Location = New-Object System.Drawing.Point(0, 0)
+  $header.Size = New-Object System.Drawing.Size(820, 96)
+  $header.BackColor = Get-DiagColor '#0F172A'
+  $ui.Form.Controls.Add($header)
+
+  $accent = New-Object System.Windows.Forms.Panel
+  $accent.Location = New-Object System.Drawing.Point(0, 93)
+  $accent.Size = New-Object System.Drawing.Size(820, 3)
+  $accent.BackColor = Get-DiagColor '#22C55E'
+  $ui.Form.Controls.Add($accent)
+
+  $lblTitle = New-Object System.Windows.Forms.Label
+  $lblTitle.Text = 'BuilderStudioLab · 내 PC 브릿지 점검·복구'
+  $lblTitle.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]16.5, [System.Drawing.FontStyle]::Bold)
+  $lblTitle.ForeColor = [System.Drawing.Color]::White
+  $lblTitle.BackColor = [System.Drawing.Color]::Transparent
+  $lblTitle.AutoSize = $true
+  $lblTitle.Location = New-Object System.Drawing.Point(30, 16)
+  $header.Controls.Add($lblTitle)
+
+  $lblSub = New-Object System.Windows.Forms.Label
+  $lblSub.Text = '브릿지 · 작업 스케줄러 · Tailscale · 연결 상태를 한 번에 확인합니다'
+  $lblSub.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]10.5)
+  $lblSub.ForeColor = Get-DiagColor '#CBD5E1'
+  $lblSub.BackColor = [System.Drawing.Color]::Transparent
+  $lblSub.AutoSize = $true
+  $lblSub.Location = New-Object System.Drawing.Point(32, 57)
+  $header.Controls.Add($lblSub)
+
+  $lblVer = New-Object System.Windows.Forms.Label
+  $lblVer.Text = 'Windows 10 / 11 · ' + $BridgeVersion
+  $lblVer.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]8.5)
+  $lblVer.ForeColor = Get-DiagColor '#94A3B8'
+  $lblVer.BackColor = [System.Drawing.Color]::Transparent
+  $lblVer.Size = New-Object System.Drawing.Size(200, 20)
+  $lblVer.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+  $lblVer.Location = New-Object System.Drawing.Point(590, 57)
+  $header.Controls.Add($lblVer)
+
+  # ---------- 4개 점검 카드 ----------
+  $titles = @(
+    '1) 브릿지 엔진 프로세스',
+    '2) 작업 스케줄러 (PicklePCBridge · PicklePCWatchdog)',
+    '3) Tailscale 로그인 · Funnel',
+    '4) 로컬 · 공개 /ping, /lock 응답'
+  )
+  $cardTop = 118
+  $cardH = 92
+  $cardGap = 10
+  for ($i = 0; $i -lt 4; $i++) {
+    $y = $cardTop + ($i * ($cardH + $cardGap))
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Location = New-Object System.Drawing.Point(30, $y)
+    $card.Size = New-Object System.Drawing.Size(760, $cardH)
+    $card.BackColor = [System.Drawing.Color]::White
+    $ui.Form.Controls.Add($card)
+
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Location = New-Object System.Drawing.Point(0, 0)
+    $bar.Size = New-Object System.Drawing.Size(5, $cardH)
+    $bar.BackColor = Get-DiagColor '#94A3B8'
+    $card.Controls.Add($bar)
+
+    $num = New-Object System.Windows.Forms.Label
+    $num.Text = [string]$titles[$i]
+    $num.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]10.5, [System.Drawing.FontStyle]::Bold)
+    $num.ForeColor = Get-DiagColor '#0F172A'
+    $num.BackColor = [System.Drawing.Color]::White
+    $num.AutoSize = $true
+    $num.Location = New-Object System.Drawing.Point(20, 10)
+    $card.Controls.Add($num)
+
+    $badge = New-Object System.Windows.Forms.Label
+    $badge.Text = '확인 전'
+    $badge.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]9.0, [System.Drawing.FontStyle]::Bold)
+    $badge.ForeColor = [System.Drawing.Color]::White
+    $badge.BackColor = Get-DiagColor '#94A3B8'
+    $badge.Size = New-Object System.Drawing.Size(92, 24)
+    $badge.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badge.Location = New-Object System.Drawing.Point(652, 9)
+    $card.Controls.Add($badge)
+
+    $det = New-Object System.Windows.Forms.Label
+    $det.Text = '점검 전'
+    $det.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]8.5)
+    $det.ForeColor = Get-DiagColor '#475569'
+    $det.BackColor = [System.Drawing.Color]::White
+    $det.AutoSize = $false
+    $det.Size = New-Object System.Drawing.Size(708, 48)
+    $det.Location = New-Object System.Drawing.Point(20, 38)
+    $card.Controls.Add($det)
+
+    $ui.Cards += @{ Panel = $card; Bar = $bar; Title = $num; Badge = $badge; Detail = $det }
+  }
+
+  # ---------- 상태 줄 ----------
+  $lblStatus = New-Object System.Windows.Forms.Label
+  $lblStatus.Text = '점검을 준비하고 있습니다...'
+  $lblStatus.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]9.5, [System.Drawing.FontStyle]::Bold)
+  $lblStatus.ForeColor = Get-DiagColor '#334155'
+  $lblStatus.Size = New-Object System.Drawing.Size(760, 24)
+  $lblStatus.Location = New-Object System.Drawing.Point(30, 540)
+  $ui.Form.Controls.Add($lblStatus)
+  $ui.StatusLabel = $lblStatus
+
+  # ---------- 하단 버튼 ----------
+  $btnRecheck = New-DiagButton -Text '🔄 다시 점검' -X 30 -Y 574 -W 182 -H 46 -Back '#2563EB' -Size 10.5
+  $btnRepair  = New-DiagButton -Text '🔧 원클릭 복구 실행' -X 222 -Y 574 -W 182 -H 46 -Back '#EA580C' -Size 10.5
+  $btnCopy    = New-DiagButton -Text '📋 연결 정보 다시 복사' -X 414 -Y 574 -W 182 -H 46 -Back '#334155' -Size 10.0
+  $btnClose   = New-DiagButton -Text '닫기' -X 606 -Y 574 -W 182 -H 46 -Back '#E2E8F0' -Fore '#334155' -Size 10.5
+  $ui.Form.Controls.Add($btnRecheck)
+  $ui.Form.Controls.Add($btnRepair)
+  $ui.Form.Controls.Add($btnCopy)
+  $ui.Form.Controls.Add($btnClose)
+  Set-DiagButtonEmoji $btnRecheck '10.5'
+  Set-DiagButtonEmoji $btnRepair '10.5'
+  Set-DiagButtonEmoji $btnCopy '10.0'
+  $ui.BtnRecheck = $btnRecheck
+  $ui.BtnRepair = $btnRepair
+  $ui.BtnCopy = $btnCopy
+  $ui.BtnClose = $btnClose
+
+  $btnRecheck.Add_Click({
+    if ($script:DiagBusy) { return }
+    [void](Update-DiagAll $script:DiagUi)
+  })
+
+  $btnRepair.Add_Click({
+    if ($script:DiagBusy) { return }
+    $ui2 = $script:DiagUi
+    try {
+      $script:DiagBusy = $true
+      Set-DiagBusy $ui2 $true
+      $ui2.StatusLabel.Text = '원클릭 복구를 실행하고 있습니다...'
+      $ui2.StatusLabel.ForeColor = Get-DiagColor '#EA580C'
+      Pump-Diag
+      $onStep = {
+        param([string]$m)
+        if ($script:DiagUi) {
+          $script:DiagUi.StatusLabel.Text = ('복구 중 · ' + $m)
+          $script:DiagUi.StatusLabel.ForeColor = Get-DiagColor '#EA580C'
+          Pump-Diag
+        }
+      }
+      Invoke-DiagRepair -OnStep $onStep
+      $script:DiagBusy = $false
+      [void](Update-DiagAll $ui2)
+    } catch {
+      $script:DiagBusy = $false
+      try {
+        $ui2.StatusLabel.Text = ('복구 중 오류: ' + $_.Exception.Message)
+        $ui2.StatusLabel.ForeColor = Get-DiagColor '#DC2626'
+      } catch { }
+      Set-DiagBusy $ui2 $false
+    }
+  })
+
+  $btnCopy.Add_Click({
+    if ($script:DiagBusy) { return }
+    $ui2 = $script:DiagUi
+    try {
+      $txt = ''
+      if (Test-Path $InfoFile) { try { $txt = [string][System.IO.File]::ReadAllText($InfoFile) } catch { } }
+      if ([string]::IsNullOrWhiteSpace($txt)) {
+        $tk = Get-DiagToken
+        $pub = Get-DiagPublicBase
+        if ($tk) {
+          $lines = @('[Pickle PC Bridge 접속 정보]')
+          if ($pub) { $lines += '1) 접속 주소 (URL)'; $lines += $pub } else { $lines += '1) 접속 주소 (URL) — public-url.txt 없음' }
+          $lines += '2) 인증 토큰 (Bearer)'
+          $lines += $tk
+          $lines += '3) 사용 방법: GET /ping · GET /lock · POST /exec  (헤더 Authorization: Bearer <토큰>)'
+          $txt = ($lines -join "`r`n")
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($txt)) {
+        $ui2.StatusLabel.Text = '복사할 연결 정보가 없습니다 (AI-연결정보.txt · token.txt 없음)'
+        $ui2.StatusLabel.ForeColor = Get-DiagColor '#DC2626'
+        Pump-Diag
+        return
+      }
+      if (Copy-DiagText $txt) {
+        $ui2.StatusLabel.Text = '연결 정보를 클립보드에 복사했습니다. AI 채팅창에 붙여넣으세요.'
+        $ui2.StatusLabel.ForeColor = Get-DiagColor '#16A34A'
+      } else {
+        $ui2.StatusLabel.Text = '클립보드 복사에 실패했습니다 — AI-연결정보.txt 를 직접 열어 복사하세요'
+        $ui2.StatusLabel.ForeColor = Get-DiagColor '#DC2626'
+      }
+      Pump-Diag
+    } catch { }
+  })
+
+  $btnClose.Add_Click({
+    try { $script:DiagClosed = $true; $script:DiagUi.Form.Close() } catch { }
+  })
+
+  return $ui
+}
+
+function Show-DiagnoseWindow {
+  $ui = New-DiagnoseUi
+  $script:DiagUi = $ui
+  $script:DiagClosed = $false
+  $ui.Form.Show()
+  Pump-Diag
+  [void](Update-DiagAll $ui)
+  while (-not $script:DiagClosed) {
+    try { [System.Windows.Forms.Application]::DoEvents() } catch { break }
+    Start-Sleep -Milliseconds 40
+  }
+  try { $ui.Form.Dispose() } catch { }
+}
+
+function Invoke-DiagHeadless {
+  $results = @(Get-DiagAll -Ui $null)
+  $okCount = @($results | Where-Object { $_.Ok }).Count
+  foreach ($r in $results) {
+    $badge = '오류·주의'
+    if ($r.Ok) { $badge = '정상' }
+    Write-Output ('[' + $badge + '] ' + $r.Id + ') ' + $r.Title + ' — ' + $r.Detail)
+  }
+  Write-Output ('요약: 정상 ' + $okCount + '/' + $results.Count)
+  if ($okCount -eq $results.Count) { exit 0 } else { exit 1 }
+}
+
+# __DIAG_MAIN__
+if ($Headless) {
+  Invoke-DiagHeadless
+} else {
+  Show-DiagnoseWindow
+}
+'@
+
+$BatTemplate = @'
+@echo off
+powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\pickle-bridge\diagnose-bridge.ps1"
+'@
 
 # ============================================================================
 #  실행 시작 (여기서부터 실제 설치가 진행됩니다)

@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>내 PC 브릿지 모니터 · Pickle PC Bridge</title>
+<meta name="description" content="내 PC 원격 브릿지(Pickle PC Bridge)의 온라인 상태와 작업 잠금을 폰에서 확인하는 페이지. 주소와 토큰은 이 기기의 브라우저에만 저장됩니다.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f1f5f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="브릿지 모니터">
+<meta name="application-name" content="브릿지 모니터">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+:root{
+  --bg:#f1f5f9; --bg2:#e2e8f0; --card:#ffffff; --card2:#f8fafc; --text:#0f172a; --text2:#334155; --muted:#64748b;
+  --border:#e2e8f0; --primary:#2563eb; --primary-ink:#ffffff; --green:#16a34a; --green-bg:#dcfce7; --green-tx:#166534;
+  --red:#dc2626; --red-bg:#fee2e2; --red-tx:#991b1b; --amber:#d97706; --amber-bg:#fef3c7; --amber-tx:#92400e;
+  --gray-bg:#e2e8f0; --gray-tx:#475569; --shadow:0 1px 2px rgba(15,23,42,.05), 0 10px 30px -18px rgba(15,23,42,.25);
+  --radius:20px;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0b1220; --bg2:#0f172a; --card:#111a2e; --card2:#152038; --text:#e2e8f0; --text2:#cbd5e1; --muted:#94a3b8;
+    --border:#1e293b; --primary:#3b82f6; --primary-ink:#ffffff; --green:#22c55e; --green-bg:rgba(34,197,94,.16); --green-tx:#86efac;
+    --red:#f87171; --red-bg:rgba(248,113,113,.16); --red-tx:#fca5a5; --amber:#fbbf24; --amber-bg:rgba(251,191,36,.16); --amber-tx:#fcd34d;
+    --gray-bg:#1e293b; --gray-tx:#cbd5e1; --shadow:0 1px 2px rgba(0,0,0,.4), 0 14px 34px -20px rgba(0,0,0,.8);
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0b1220; --bg2:#0f172a; --card:#111a2e; --card2:#152038; --text:#e2e8f0; --text2:#cbd5e1; --muted:#94a3b8;
+  --border:#1e293b; --primary:#3b82f6; --primary-ink:#ffffff; --green:#22c55e; --green-bg:rgba(34,197,94,.16); --green-tx:#86efac;
+  --red:#f87171; --red-bg:rgba(248,113,113,.16); --red-tx:#fca5a5; --amber:#fbbf24; --amber-bg:rgba(251,191,36,.16); --amber-tx:#fcd34d;
+  --gray-bg:#1e293b; --gray-tx:#cbd5e1; --shadow:0 1px 2px rgba(0,0,0,.4), 0 14px 34px -20px rgba(0,0,0,.8);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;padding:0}
+html{-webkit-text-size-adjust:100%}
+body{
+  background:radial-gradient(1200px 500px at 50% -180px, var(--bg2), transparent 70%), var(--bg);
+  color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",Roboto,sans-serif;
+  font-size:15px; line-height:1.5; min-height:100vh;
+  padding:calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(26px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+}
+.app{max-width:460px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.top{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;padding:6px 4px 2px}
+.brand{margin:0;font-size:11.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--primary)}
+h1{margin:2px 0 0;font-size:23px;line-height:1.25;letter-spacing:-.02em;font-weight:800}
+h2{margin:0;font-size:15px;font-weight:800;letter-spacing:-.01em}
+.icon-btn{
+  flex:none;width:42px;height:42px;border-radius:14px;border:1px solid var(--border);background:var(--card);color:var(--text);
+  font-size:18px;line-height:1;cursor:pointer;box-shadow:var(--shadow);display:grid;place-items:center;
+}
+.icon-btn:active{transform:scale(.96)}
+
+.pc-bar{display:flex;gap:8px;align-items:center;overflow-x:auto;padding:2px 2px 2px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.pc-bar::-webkit-scrollbar{display:none}
+.chip{
+  flex:none;display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:999px;border:1px solid var(--border);
+  background:var(--card);color:var(--text2);font-size:13.5px;font-weight:700;cursor:pointer;white-space:nowrap;
+}
+.chip .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.chip.on{background:var(--primary);border-color:var(--primary);color:#fff}
+.chip.on .dot{background:#fff}
+.chip.add{color:var(--primary);border-style:dashed;background:transparent}
+
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow)}
+
+/* status card */
+.status-card{display:flex;flex-direction:column;gap:12px}
+.status-head{display:flex;align-items:center;gap:10px}
+.status-dot{width:12px;height:12px;border-radius:50%;flex:none;background:var(--muted);box-shadow:0 0 0 4px var(--gray-bg)}
+.status-dot.online{background:var(--green);box-shadow:0 0 0 4px var(--green-bg)}
+.status-dot.offline{background:var(--red);box-shadow:0 0 0 4px var(--red-bg)}
+.status-dot.checking{background:var(--primary);box-shadow:0 0 0 4px var(--gray-bg);animation:pulse 1s ease-in-out infinite}
+.status-badge{font-size:14px;font-weight:800;padding:5px 12px;border-radius:999px;background:var(--gray-bg);color:var(--gray-tx)}
+.status-badge.online{background:var(--green-bg);color:var(--green-tx)}
+.status-badge.offline{background:var(--red-bg);color:var(--red-tx)}
+.status-badge.checking{background:var(--gray-bg);color:var(--primary)}
+.latency{margin-left:auto;font-size:13px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.status-msg{margin:0;font-size:13.5px;color:var(--muted);word-break:break-word}
+.status-msg.err{color:var(--red-tx)}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px;margin:0;padding-top:12px;border-top:1px solid var(--border)}
+.kv div{background:var(--card2);border-radius:14px;padding:10px 12px;min-width:0}
+.kv dt{font-size:11.5px;font-weight:700;color:var(--muted);margin:0 0 2px}
+.kv dd{margin:0;font-size:15px;font-weight:800;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.kv dd.small{font-size:13px}
+
+/* lock card */
+.lock-card{display:flex;flex-direction:column;gap:8px}
+.lock-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.lock-head h2 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;font-weight:700;color:var(--muted);background:var(--card2);border:1px solid var(--border);padding:1px 6px;border-radius:7px;margin-left:4px;vertical-align:1px}
+.lock-badge{font-size:13px;font-weight:800;padding:5px 12px;border-radius:999px;background:var(--gray-bg);color:var(--gray-tx);white-space:nowrap}
+.lock-badge.idle{background:var(--gray-bg);color:var(--gray-tx)}
+.lock-badge.busy{background:var(--amber-bg);color:var(--amber-tx)}
+.lock-badge.free{background:var(--green-bg);color:var(--green-tx)}
+.lock-owner{margin:0;font-size:15px;font-weight:800}
+.lock-owner small{font-weight:700;color:var(--muted);font-size:13px}
+.lock-cmd{margin:0;font-size:12.5px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lock-cmd:empty{display:none}
+.elapsed{font-variant-numeric:tabular-nums}
+
+/* controls */
+.controls{display:flex;flex-direction:column;gap:12px;margin-top:2px}
+.btn{
+  appearance:none;border:0;border-radius:16px;padding:14px 16px;font-size:15px;font-weight:800;font-family:inherit;cursor:pointer;
+  background:var(--card);color:var(--text);border:1px solid var(--border);
+}
+.btn.primary{background:var(--primary);color:var(--primary-ink);border-color:var(--primary)}
+.btn.primary:active{filter:brightness(.95)}
+.btn.big{width:100%;padding:17px 16px;font-size:16.5px;letter-spacing:-.01em;box-shadow:0 12px 24px -14px rgba(37,99,235,.9)}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--red-tx);border-color:var(--red-bg)}
+.btn:disabled{opacity:.55;cursor:default}
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:12px 14px;font-size:14.5px;font-weight:700;color:var(--text2);cursor:pointer}
+.switch-row small{font-weight:600;color:var(--muted)}
+.switch{position:relative;width:48px;height:28px;flex:none;display:inline-block}
+.switch input{position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%;cursor:pointer}
+.switch-ui{position:absolute;inset:0;border-radius:999px;background:var(--gray-bg);transition:background .18s}
+.switch-ui::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .18s}
+.switch input:checked + .switch-ui{background:var(--green)}
+.switch input:checked + .switch-ui::after{transform:translateX(20px)}
+
+/* form */
+.form-card{display:flex;flex-direction:column;gap:12px}
+.form-card label{display:flex;flex-direction:column;gap:6px;font-size:12.5px;font-weight:800;color:var(--muted)}
+.form-card input{
+  width:100%;font-family:inherit;font-size:16px;font-weight:600;color:var(--text);background:var(--card2);border:1px solid var(--border);
+  border-radius:13px;padding:12px 13px;outline:none;
+}
+.form-card input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(59,130,246,.18)}
+.form-card .hint{font-weight:600;color:var(--muted);opacity:.85}
+.token-row{display:flex;gap:8px}
+.token-row input{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px}
+.token-row button{flex:none;border:1px solid var(--border);background:var(--card2);color:var(--text2);border-radius:13px;padding:0 14px;font-weight:800;font-family:inherit;font-size:13px;cursor:pointer}
+.note{margin:0;font-size:12px;line-height:1.55;color:var(--muted);background:var(--card2);border-radius:12px;padding:10px 12px}
+.note b{color:var(--text2)}
+.form-actions{display:flex;gap:8px}
+.form-actions .btn{flex:1;padding:13px 12px;font-size:14.5px}
+.form-actions .btn.primary{flex:1.4}
+.err{margin:0;font-size:13px;font-weight:700;color:var(--red-tx)}
+
+/* empty */
+.empty{display:flex;flex-direction:column;gap:12px;text-align:center;padding:26px 18px}
+.empty .big-ico{font-size:34px;line-height:1}
+.empty h2{font-size:17px}
+.empty p{margin:0;color:var(--muted);font-size:13.5px}
+
+/* help */
+.help{padding:0;overflow:hidden}
+.help summary{list-style:none;cursor:pointer;padding:14px 16px;font-weight:800;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.help summary::-webkit-details-marker{display:none}
+.help summary::after{content:"＋";color:var(--muted);font-weight:700}
+.help[open] summary::after{content:"−"}
+.help-body{padding:0 16px 16px;font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:8px}
+.help-body ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}
+.help-body code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;background:var(--card2);border:1px solid var(--border);border-radius:6px;padding:0 5px;color:var(--text2)}
+.help-body b{color:var(--text2)}
+
+.foot{margin:0;padding:4px 6px 0;text-align:center;font-size:11.5px;line-height:1.6;color:var(--muted)}
+.foot b{color:var(--text2)}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);border:0}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main class="app">
+
+  <header class="top">
+    <div>
+      <p class="brand">BuilderStudioLab</p>
+      <h1>내 PC 브릿지 모니터</h1>
+    </div>
+    <button id="themeBtn" class="icon-btn" type="button" aria-label="다크/라이트 화면 전환" title="다크/라이트 전환">🌙</button>
+  </header>
+
+  <section class="pc-bar" aria-label="등록된 PC">
+    <div id="pcChips" style="display:contents"></div>
+    <button id="addBtn" class="chip add" type="button">＋ PC 추가</button>
+  </section>
+
+  <!-- PC 등록/편집 폼 -->
+  <section id="formCard" class="card form-card" hidden>
+    <h2 id="formTitle">PC 등록</h2>
+    <label>PC 별명
+      <input id="fName" type="text" maxlength="40" placeholder="예: 사무실 PC" autocomplete="off">
+    </label>
+    <label>공개 주소 (URL)
+      <input id="fUrl" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://내PC이름.내테일넷.ts.net">
+    </label>
+    <label>Bearer 토큰 <span class="hint">— AI-연결정보.txt 의 32자리 토큰</span>
+      <div class="token-row">
+        <input id="fToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="32자리 토큰">
+        <button id="showToken" type="button">보기</button>
+      </div>
+    </label>
+    <p class="note">🔒 입력한 주소와 토큰은 <b>이 기기의 브라우저(localStorage)에만 저장</b>되며 어디로도 전송되지 않습니다. 요청은 입력한 <b>내 PC 주소</b>로만 직접 나갑니다.</p>
+    <div class="form-actions">
+      <button id="saveBtn" class="btn primary" type="button">저장</button>
+      <button id="delBtn" class="btn ghost danger" type="button" hidden>삭제</button>
+      <button id="cancelBtn" class="btn ghost" type="button">취소</button>
+    </div>
+    <p id="formErr" class="err" hidden></p>
+  </section>
+
+  <!-- 등록된 PC 없음 -->
+  <section id="emptyCard" class="card empty" hidden>
+    <div class="big-ico">🖥️</div>
+    <h2>아직 등록된 PC가 없습니다</h2>
+    <p>PC의 <b>AI-연결정보.txt</b> 에 있는 공개 주소와 Bearer 토큰을 입력하면<br>폰에서 바로 연결 상태를 확인할 수 있습니다.</p>
+    <button id="emptyAddBtn" class="btn primary" type="button">＋ PC 등록하기</button>
+  </section>
+
+  <!-- 온라인 상태 -->
+  <section id="statusCard" class="card status-card">
+    <div class="status-head">
+      <span id="statusDot" class="status-dot"></span>
+      <span id="statusBadge" class="status-badge">확인 전</span>
+      <span id="latency" class="latency"></span>
+    </div>
+    <p id="statusMsg" class="status-msg">[지금 연결 확인]을 눌러 상태를 확인하세요.</p>
+    <dl class="kv">
+      <div><dt>PC 이름</dt><dd id="vHost">—</dd></div>
+      <div><dt>버전</dt><dd id="vVer">—</dd></div>
+      <div><dt>응답 속도</dt><dd id="vMs">—</dd></div>
+      <div><dt>마지막 확인</dt><dd id="vTime">—</dd></div>
+    </dl>
+  </section>
+
+  <!-- 잠금 상태 -->
+  <section class="card lock-card">
+    <div class="lock-head">
+      <h2>작업 상태 <code>/lock</code></h2>
+      <span id="lockBadge" class="lock-badge idle">—</span>
+    </div>
+    <p id="lockOwner" class="lock-owner">아직 확인하지 않았습니다.</p>
+    <p id="lockCmd" class="lock-cmd"></p>
+  </section>
+
+  <!-- 조작 -->
+  <div class="controls">
+    <button id="checkBtn" class="btn primary big" type="button">지금 연결 확인</button>
+    <label class="switch-row" for="autoToggle">
+      <span>자동 새로고침 <small>(5초마다)</small></span>
+      <span class="switch"><input id="autoToggle" type="checkbox"><span class="switch-ui"></span></span>
+    </label>
+  </div>
+
+  <details class="help card">
+    <summary>사용 방법</summary>
+    <div class="help-body">
+      <ol>
+        <li>내 PC의 <b>C:\pickle-bridge\AI-연결정보.txt</b> 를 엽니다.</li>
+        <li><b>1) 접속 주소 (URL)</b> 과 <b>2) 인증 토큰 (Bearer)</b> 을 위 <b>＋ PC 추가</b> 에 입력하고 저장합니다.</li>
+        <li><b>[지금 연결 확인]</b> 을 누르면 <code>/ping</code> · <code>/lock</code> 으로 온라인 여부·응답 속도·작업 중 여부를 보여 줍니다.</li>
+        <li>브릿지가 최신 키트(v2.1 + CORS)로 설치되어 있어야 브라우저에서 직접 호출할 수 있습니다.</li>
+      </ol>
+      <p style="margin:0">이 페이지는 정적 파일이며 서버가 없습니다. 입력한 PC 정보는 이 기기의 브라우저 저장소에만 남고, 요청은 입력한 PC 주소 한 곳으로만 전송됩니다.</p>
+    </div>
+  </details>
+
+  <p class="foot"><b>저장 위치: 이 기기의 브라우저(localStorage)에만 저장 · 외부 전송 0건</b><br>BuilderStudioLab · Pickle PC Bridge Kit</p>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var STORE_KEY = 'pickleBridgeMonitor.v1';
+  var THEME_KEY = 'pickleBridgeMonitor.theme';
+  var AUTO_MS = 5000;
+  var TIMEOUT_MS = 8000;
+
+  var state = {
+    store: { pcs: [], activeId: '', auto: false },
+    checking: false,
+    timer: null,
+    editingId: null,
+    lock: { busy: false, owner: '', since: '', cmd: '', known: false, ok: false },
+    lastMs: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function uid() {
+    return 'pc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function loadStore() {
+    try {
+      var raw = localStorage.getItem(STORE_KEY);
+      if (raw) {
+        var d = JSON.parse(raw);
+        if (d && Array.isArray(d.pcs)) {
+          state.store.pcs = d.pcs.filter(function (p) { return p && p.url && p.token && p.id; });
+          state.store.activeId = d.activeId || (state.store.pcs[0] ? state.store.pcs[0].id : '');
+          state.store.auto = !!d.auto;
+        }
+      }
+    } catch (e) { /* 손상된 저장값은 무시 */ }
+    if (state.store.activeId && !activePc()) {
+      state.store.activeId = state.store.pcs[0] ? state.store.pcs[0].id : '';
+    }
+  }
+
+  function saveStore() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state.store)); } catch (e) { /* private mode 등 */ }
+  }
+
+  function activePc() {
+    for (var i = 0; i < state.store.pcs.length; i++) {
+      if (state.store.pcs[i].id === state.store.activeId) return state.store.pcs[i];
+    }
+    return null;
+  }
+
+  function cleanUrl(u) {
+    u = String(u || '').trim();
+    if (!u) return '';
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    u = u.replace(/\/+$/, '');
+    return u;
+  }
+
+  // ------------------------------------------------------------------ 테마
+  function applyTheme() {
+    var t = 'auto';
+    try { t = localStorage.getItem(THEME_KEY) || 'auto'; } catch (e) {}
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    else document.documentElement.removeAttribute('data-theme');
+    var dark = t === 'dark' || (t === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var btn = $('themeBtn');
+    if (btn) {
+      btn.textContent = dark ? '☀️' : '🌙';
+      btn.title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
+    }
+  }
+
+  function toggleTheme() {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark' ||
+      (!document.documentElement.getAttribute('data-theme') && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    try { localStorage.setItem(THEME_KEY, dark ? 'light' : 'dark'); } catch (e) {}
+    applyTheme();
+  }
+
+  // ------------------------------------------------------------------ 그리기
+  function renderChips() {
+    var host = $('pcChips');
+    host.innerHTML = '';
+    state.store.pcs.forEach(function (pc) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (pc.id === state.store.activeId ? ' on' : '');
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', pc.id === state.store.activeId ? 'true' : 'false');
+      var dot = document.createElement('span');
+      dot.className = 'dot';
+      b.appendChild(dot);
+      b.appendChild(document.createTextNode(pc.name || '내 PC'));
+      b.addEventListener('click', function () {
+        if (state.store.activeId !== pc.id) {
+          state.store.activeId = pc.id;
+          saveStore();
+          resetView();
+          renderAll();
+          checkNow();
+        }
+      });
+      host.appendChild(b);
+    });
+  }
+
+  var IDLE = {
+    badge: '확인 전', dot: '', msg: '[지금 연결 확인]을 눌러 상태를 확인하세요.', msgErr: false,
+    host: '—', ver: '—', ms: '—', time: '—', latency: ''
+  };
+
+  function resetView() {
+    state.lock = { busy: false, owner: '', since: '', cmd: '', known: false, ok: false };
+    state.lastMs = null;
+    setStatusView(IDLE);
+    renderLock();
+  }
+
+  function setStatusView(v) {
+    var dot = $('statusDot'), badge = $('statusBadge'), msg = $('statusMsg');
+    dot.className = 'status-dot ' + (v.dot || '');
+    badge.className = 'status-badge ' + (v.dot || '');
+    badge.textContent = v.badge;
+    msg.className = 'status-msg' + (v.msgErr ? ' err' : '');
+    msg.textContent = v.msg;
+    $('latency').textContent = v.latency || '';
+    $('vHost').textContent = v.host || '—';
+    $('vHost').title = v.host || '';
+    $('vVer').textContent = v.ver || '—';
+    $('vMs').textContent = v.ms || '—';
+    $('vTime').textContent = v.time || '—';
+  }
+
+  function fmtElapsed(sec) {
+    if (!(sec >= 0)) return '';
+    if (sec < 60) return sec + '초';
+    if (sec < 3600) return Math.floor(sec / 60) + '분 ' + (sec % 60) + '초';
+    return Math.floor(sec / 3600) + '시간 ' + Math.floor((sec % 3600) / 60) + '분';
+  }
+
+  function elapsedNow() {
+    var lk = state.lock;
+    if (!lk.known) return null;
+    if (!lk.busy) return null;
+    if (!lk.since) return null;
+    var t0 = new Date(lk.since).getTime();
+    if (isNaN(t0)) return null;
+    var sec = Math.floor((Date.now() - t0) / 1000);
+    if (sec < 0) sec = 0;
+    return sec;
+  }
+
+  function renderLock() {
+    var badge = $('lockBadge'), owner = $('lockOwner'), cmd = $('lockCmd');
+    var lk = state.lock;
+    if (!lk.known) {
+      badge.className = 'lock-badge idle';
+      badge.textContent = '—';
+      owner.textContent = '아직 확인하지 않았습니다.';
+      cmd.textContent = '';
+      return;
+    }
+    if (!lk.ok) {
+      badge.className = 'lock-badge idle';
+      badge.textContent = '확인 불가';
+      owner.textContent = '작업 상태를 확인하지 못했습니다.';
+      cmd.textContent = '';
+      return;
+    }
+    if (lk.busy) {
+      badge.className = 'lock-badge busy';
+      badge.textContent = '작업 중';
+      var el = elapsedNow();
+      owner.innerHTML = '';
+      owner.appendChild(document.createTextNode((lk.owner || '알 수 없음') + ' '));
+      var sm = document.createElement('small');
+      if (el !== null) sm.innerHTML = '· <span class="elapsed">' + fmtElapsed(el) + ' 경과</span>';
+      else sm.textContent = '작업 실행 중';
+      owner.appendChild(sm);
+      cmd.textContent = lk.cmd ? ('$ ' + lk.cmd) : '';
+    } else {
+      badge.className = 'lock-badge free';
+      badge.textContent = '대기 중';
+      var o = document.createElement('span');
+      o.textContent = '지금 실행 중인 작업이 없습니다.';
+      owner.innerHTML = '';
+      owner.appendChild(o);
+      cmd.textContent = '';
+    }
+  }
+
+  function tickElapsed() {
+    if (state.lock.known && state.lock.ok && state.lock.busy) renderLock();
+  }
+
+  function nowHM() {
+    var d = new Date();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function renderAll() {
+    var pc = activePc();
+    renderChips();
+    $('emptyCard').hidden = !!pc;
+    $('statusCard').hidden = !pc;
+    document.querySelector('.lock-card').hidden = !pc;
+    document.querySelector('.controls').hidden = !pc;
+    $('autoToggle').checked = !!state.store.auto;
+  }
+
+  // ------------------------------------------------------------------ 폼
+  function openForm(edit) {
+    state.editingId = null;
+    var pc = edit ? activePc() : null;
+    $('formTitle').textContent = pc ? 'PC 정보 수정' : 'PC 등록';
+    $('fName').value = pc ? (pc.name || '') : '';
+    $('fUrl').value = pc ? (pc.url || '') : '';
+    $('fToken').value = pc ? (pc.token || '') : '';
+    $('fToken').type = 'password';
+    $('showToken').textContent = '보기';
+    $('delBtn').hidden = !pc;
+    $('formErr').hidden = true;
+    $('formCard').hidden = false;
+    state.editingId = pc ? pc.id : null;
+    try { $('fName').focus(); } catch (e) {}
+  }
+
+  function closeForm() {
+    $('formCard').hidden = true;
+    state.editingId = null;
+  }
+
+  function showFormErr(text) {
+    var el = $('formErr');
+    el.textContent = text;
+    el.hidden = false;
+  }
+
+  function saveForm() {
+    var name = $('fName').value.trim();
+    var url = cleanUrl($('fUrl').value);
+    var token = $('fToken').value.trim();
+    if (!url) return showFormErr('공개 주소(URL)를 입력해 주세요.');
+    if (!/^https?:\/\/[^\s\/]+/i.test(url)) return showFormErr('주소 형식을 확인해 주세요. 예: https://내PC이름.내테일넷.ts.net');
+    if (!token) return showFormErr('Bearer 토큰을 입력해 주세요.');
+    if (/\s/.test(token)) return showFormErr('토큰에 공백이 있습니다. AI-연결정보.txt 의 값을 그대로 붙여넣어 주세요.');
+    if (!name) name = '내 PC';
+    var id = state.editingId;
+    if (id) {
+      var pc = null;
+      for (var i = 0; i < state.store.pcs.length; i++) if (state.store.pcs[i].id === id) pc = state.store.pcs[i];
+      if (pc) { pc.name = name; pc.url = url; pc.token = token; }
+    } else {
+      id = uid();
+      state.store.pcs.push({ id: id, name: name, url: url, token: token });
+    }
+    state.store.activeId = id;
+    saveStore();
+    closeForm();
+    resetView();
+    renderAll();
+    checkNow();
+  }
+
+  function deleteEditing() {
+    var id = state.editingId;
+    if (!id) return;
+    state.store.pcs = state.store.pcs.filter(function (p) { return p.id !== id; });
+    if (state.store.activeId === id) state.store.activeId = state.store.pcs[0] ? state.store.pcs[0].id : '';
+    saveStore();
+    closeForm();
+    resetView();
+    renderAll();
+  }
+
+  // ------------------------------------------------------------------ 호출
+  function apiGet(base, token, path) {
+    var ctrl = null, timer = null;
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var opts = {
+      method: 'GET',
+      headers: { 'Authorization': 'Bearer ' + token },
+      cache: 'no-store'
+    };
+    try {
+      ctrl = new AbortController();
+      opts.signal = ctrl.signal;
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, TIMEOUT_MS);
+    } catch (e) {}
+    return fetch(base + path, opts).then(function (res) {
+      return res.text().then(function (txt) {
+        var data = null;
+        try { data = JSON.parse(txt); } catch (e) {}
+        var ms = Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0);
+        return { status: res.status, ok: res.ok, data: data, ms: ms };
+      });
+    }).then(function (r) {
+      if (timer) clearTimeout(timer);
+      return r;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      var isAbort = err && (err.name === 'AbortError' || String(err).indexOf('abort') >= 0);
+      throw { kind: isAbort ? 'timeout' : 'network', cause: err };
+    });
+  }
+
+  function reasonText(fail) {
+    if (fail.kind === 'timeout') return '응답 시간 초과 (' + (TIMEOUT_MS / 1000) + '초) — PC가 꺼져 있거나 Funnel이 끊겼을 수 있습니다.';
+    if (fail.kind === 'network') return '네트워크 오류 — 주소와 인터넷 연결을 확인하세요. (PC가 꺼져 있으면 응답이 없습니다)';
+    if (fail.status === 401) return '토큰이 올바르지 않습니다 (HTTP 401) — AI-연결정보.txt의 최신 토큰인지 확인하세요.';
+    if (fail.status === 404) return '브릿지 주소가 아닙니다 (HTTP 404) — 공개 주소(URL)를 확인하세요.';
+    if (fail.status === 502 || fail.status === 503) return 'PC 브릿지에 연결할 수 없습니다 (HTTP ' + fail.status + ') — PC 로그인/Funnel 상태를 확인하세요.';
+    if (fail.status) return '브릿지 응답 오류 (HTTP ' + fail.status + ')';
+    return '알 수 없는 오류';
+  }
+
+  function checkNow() {
+    var pc = activePc();
+    if (!pc) { renderAll(); return; }
+    if (state.checking) return;
+    state.checking = true;
+    var btn = $('checkBtn');
+    btn.disabled = true;
+    btn.textContent = '확인 중…';
+    setStatusView({ badge: '확인 중…', dot: 'checking', msg: '내 PC에 연결하는 중입니다…', msgErr: false, host: '…', ver: '…', ms: '…', time: nowHM(), latency: '' });
+
+    apiGet(pc.url, pc.token, '/ping').then(function (r) {
+      if (!r.ok || !r.data || r.data.ok === false) {
+        var f = { status: r.status };
+        throw f;
+      }
+      var d = r.data;
+      state.lastMs = r.ms;
+      var host = d.host || '—';
+      var ver = d.version ? ('v' + d.version) : 'v2.1';
+      setStatusView({
+        badge: '온라인', dot: 'online', msgErr: false,
+        msg: '브릿지가 응답했습니다. ' + (d.os ? ('OS ' + d.os) : ''),
+        host: host, ver: ver, ms: (r.ms + ' ms'), time: nowHM(), latency: (r.ms + ' ms')
+      });
+      // /lock
+      return apiGet(pc.url, pc.token, '/lock').then(function (lr) {
+        if (lr.ok && lr.data && lr.data.ok !== false) {
+          state.lock = {
+            known: true, ok: true,
+            busy: !!lr.data.busy, owner: lr.data.owner || '', since: lr.data.since || '', cmd: lr.data.cmd || ''
+          };
+        } else {
+          state.lock = { known: true, ok: false };
+        }
+        renderLock();
+      }, function (le) {
+        state.lock = { known: true, ok: false };
+        renderLock();
+      });
+    }).catch(function (fail) {
+      state.lock = { known: true, ok: false };
+      state.lastMs = null;
+      setStatusView({
+        badge: '오프라인', dot: 'offline', msgErr: true, msg: reasonText(fail || {}),
+        host: '—', ver: '—', ms: '—', time: nowHM(), latency: ''
+      });
+      renderLock();
+    }).then(function () {
+      state.checking = false;
+      btn.disabled = false;
+      btn.textContent = '지금 연결 확인';
+    });
+  }
+
+  // ------------------------------------------------------------------ 자동 새로고침
+  function applyAuto() {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    if (state.store.auto) {
+      state.timer = setInterval(function () {
+        if (document.hidden) return;
+        if (!state.checking) checkNow();
+      }, AUTO_MS);
+    }
+  }
+
+  // ------------------------------------------------------------------ 이벤트
+  function bind() {
+    $('themeBtn').addEventListener('click', toggleTheme);
+    $('addBtn').addEventListener('click', function () { openForm(false); });
+    $('emptyAddBtn').addEventListener('click', function () { openForm(false); });
+    $('cancelBtn').addEventListener('click', closeForm);
+    $('saveBtn').addEventListener('click', saveForm);
+    $('delBtn').addEventListener('click', deleteEditing);
+    $('showToken').addEventListener('click', function () {
+      var inp = $('fToken');
+      var show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      $('showToken').textContent = show ? '숨기기' : '보기';
+    });
+    $('checkBtn').addEventListener('click', function () { checkNow(); });
+    $('autoToggle').addEventListener('change', function () {
+      state.store.auto = !!$('autoToggle').checked;
+      saveStore();
+      applyAuto();
+      if (state.store.auto && activePc() && !state.checking) checkNow();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && state.store.auto && activePc() && !state.checking) checkNow();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !$('formCard').hidden) { e.preventDefault(); saveForm(); }
+      if (e.key === 'Escape' && !$('formCard').hidden) closeForm();
+    });
+    setInterval(tickElapsed, 1000);
+  }
+
+  // ------------------------------------------------------------------ 시작
+  loadStore();
+  applyTheme();
+  bind();
+  renderAll();
+  resetView();
+  applyAuto();
+  if (window.matchMedia) {
+    try {
+      var mq = window.matchMedia('(prefers-color-scheme: dark)');
+      if (mq && mq.addEventListener) mq.addEventListener('change', applyTheme);
+    } catch (e) {}
+  }
+  if (activePc()) checkNow();
+})();
+</script>
+</body>
+</html>

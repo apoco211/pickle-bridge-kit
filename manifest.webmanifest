@@ -1,0 +1,17 @@
+{
+  "name": "내 PC 브릿지 모니터",
+  "short_name": "브릿지 모니터",
+  "description": "Pickle PC Bridge(Pickle 브릿지)의 온라인 상태와 작업 잠금을 폰에서 확인하는 페이지",
+  "lang": "ko",
+  "start_url": "./monitor.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f1f5f9",
+  "theme_color": "#2563eb",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
