@@ -46,6 +46,7 @@ $script:CopyButtonText = '📋 AI에게 보낼 연결 정보 한 번에 복사'
 
 $script:IsWin = ($env:OS -eq 'Windows_NT') -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
 
+
 # Windows PowerShell 5.1 에서 https(https://*.ts.net) 호출이 되도록 TLS 1.2 보장
 try {
   if ($PSVersionTable.PSVersion.Major -lt 6) {
@@ -1026,6 +1027,20 @@ function Invoke-PickleBridgeInstall {
 # ============================================================================
 #  GUI (Windows Forms) - Windows 에서만 사용. -Headless 에서는 호출되지 않음
 # ============================================================================
+# 이모지(📋·🔄·🌐 …)는 맑은 고딕에 없어 ▯ 로 보일 수 있습니다.
+# 버튼 글꼴만 'Segoe UI Emoji' 로 바꾸면 이모지와 한글이 함께 표시됩니다.
+function Set-ButtonEmoji {
+  param($Button, [string]$Size = '')
+  if ($null -eq $Button) { return }
+  try {
+    $pt = [float]$Button.Font.Size
+    if ($Size) { try { $pt = [float]$Size } catch { } }
+    $Button.Font = New-Object System.Drawing.Font('Segoe UI Emoji', $pt, [System.Drawing.FontStyle]::Bold)
+    # 이모지는 GDI+ 로 그려야 글자가 보이므로 이 버튼만 GDI+ 렌더링을 씁니다.
+    $Button.UseCompatibleTextRendering = $true
+  } catch { }
+}
+
 function New-UiButton {
   param(
     [string]$Text,
@@ -1085,20 +1100,25 @@ function Set-ActionButtons {
     switch ($Mode) {
       'login' {
         $ui.BtnPrimary.Text = '🌐 Tailscale 로그인 창 열기'
+        Set-ButtonEmoji $ui.BtnPrimary
         $ui.BtnPrimary.BackColor = Get-UiColor '#2563EB'
         $ui.BtnPrimary.Visible = $true; $ui.BtnPrimary.Enabled = $true
         $ui.BtnSecondary.Text = '🔄 재확인'
+        Set-ButtonEmoji $ui.BtnSecondary
         $ui.BtnSecondary.Visible = $true; $ui.BtnSecondary.Enabled = $true
       }
       'funnel' {
         $ui.BtnPrimary.Text = '🌐 Tailscale 관리 콘솔 열기'
+        Set-ButtonEmoji $ui.BtnPrimary
         $ui.BtnPrimary.BackColor = Get-UiColor '#2563EB'
         $ui.BtnPrimary.Visible = $true; $ui.BtnPrimary.Enabled = $true
         $ui.BtnSecondary.Text = '🔄 재확인'
+        Set-ButtonEmoji $ui.BtnSecondary
         $ui.BtnSecondary.Visible = $true; $ui.BtnSecondary.Enabled = $true
       }
       'download' {
         $ui.BtnPrimary.Text = '⬇ Tailscale 다운로드 페이지 열기'
+        Set-ButtonEmoji $ui.BtnPrimary
         $ui.BtnPrimary.BackColor = Get-UiColor '#2563EB'
         $ui.BtnPrimary.Visible = $true; $ui.BtnPrimary.Enabled = $true
         $ui.BtnSecondary.Visible = $false
@@ -1106,6 +1126,7 @@ function Set-ActionButtons {
       'openinfo' {
         $ui.BtnPrimary.Visible = $false
         $ui.BtnSecondary.Text = '📄 AI-연결정보.txt 열기'
+        Set-ButtonEmoji $ui.BtnSecondary
         $ui.BtnSecondary.Visible = $true; $ui.BtnSecondary.Enabled = $true
       }
       'failed' {
@@ -1114,6 +1135,7 @@ function Set-ActionButtons {
       }
       default {
         $ui.BtnPrimary.Text = '⏳ 설치 진행 중...'
+        Set-ButtonEmoji $ui.BtnPrimary
         $ui.BtnPrimary.Visible = $true; $ui.BtnPrimary.Enabled = $false
         $ui.BtnSecondary.Visible = $false
       }
@@ -1130,6 +1152,7 @@ function Show-CompletionUi {
   try {
     $ui = $script:Ui
     $ui.StepsHost.Visible = $false
+    $ui.LogLabel.Visible = $false
     $ui.LogToggle.Visible = $false
     $ui.LogBox.Visible = $false
     $ui.CompletePanel.Visible = $true
@@ -1354,6 +1377,7 @@ function Build-InstallerUi {
   $lblLog.AutoSize = $true
   $lblLog.Location = New-Object System.Drawing.Point(30, 386)
   $form.Controls.Add($lblLog)
+  $ui.LogLabel = $lblLog
 
   $btnLogToggle = New-Object System.Windows.Forms.Button
   $btnLogToggle.Text = '상태 로그 접기 ▼'
@@ -1533,6 +1557,7 @@ function Build-InstallerUi {
     } catch { }
   })
   $complete.Controls.Add($copyBtn)
+  Set-ButtonEmoji $copyBtn '13'
   $ui.CopyButton = $copyBtn
 
   $copyFb = New-Object System.Windows.Forms.Label
@@ -1578,6 +1603,7 @@ function Build-InstallerUi {
   $footer.Controls.Add($footerLine)
 
   $btnPrimary = New-UiButton -Text '⏳ 설치 진행 중...' -X 30 -Y 24 -W 300 -H 44 -Back '#2563EB' -Fore '#FFFFFF' -Size 10.5
+  Set-ButtonEmoji $btnPrimary '10.5'
   $btnPrimary.Enabled = $false
   $btnPrimary.Add_Click({
     try {
@@ -1601,6 +1627,7 @@ function Build-InstallerUi {
   $ui.BtnPrimary = $btnPrimary
 
   $btnSecondary = New-UiButton -Text '🔄 재확인' -X 340 -Y 24 -W 170 -H 44 -Back '#E2E8F0' -Fore '#0F172A' -Size 10.0
+  Set-ButtonEmoji $btnSecondary '10'
   $btnSecondary.Visible = $false
   $btnSecondary.Add_Click({
     try {
@@ -1630,6 +1657,11 @@ function Build-InstallerUi {
   $ui.TailscalePath = ''
   $ui.InfoText = ''
   $ui.CopyResetTimer = $null
+
+  # 이모지가 들어간 버튼은 Segoe UI Emoji 글꼴로 지정합니다 (한글은 자동 대체 표시).
+  Set-ButtonEmoji $ui.BtnPrimary '10.5'
+  Set-ButtonEmoji $ui.BtnSecondary '10'
+  Set-ButtonEmoji $ui.CopyButton '13'
 
   $script:Ui = $ui
   return $form

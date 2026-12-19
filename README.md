@@ -5,6 +5,8 @@
 PowerShell에서 **한 줄**을 실행하면 깔끔한 **GUI 설치 마법사**가 뜹니다.
 브릿지 서버(v2.1) · 2분 자동복구 워치독 · Windows 작업 스케줄러 · Tailscale Funnel을 자동으로 세팅하고, 마지막에 AI에게 전달할 **접속 주소 + Bearer 토큰**을 한 번에 복사해 주는 키트입니다.
 
+![설치 마법사 진행 화면](docs/gui-progress.png)
+
 ## 한 줄 설치
 
 ```powershell
@@ -27,6 +29,12 @@ irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 
   5. 연결 테스트(`/ping`) 및 완료!
 - **하단 상태 로그**: 실시간 진행 로그 (접기/펼치기 가능)
 - **완료 화면**: 공개 URL · Bearer 토큰 · `/ping` 성공 배지 + 큰 **[📋 AI에게 보낼 연결 정보 한 번에 복사]** 버튼 (클릭 → 클립보드 복사 + "복사 완료!" 피드백)
+
+## 설치 완료 화면
+
+![설치 완료 화면](docs/gui-complete.png)
+
+공개 URL · Bearer 토큰 · `/ping` 성공 배지가 한 화면에 나오고, 초록색 **[📋 AI에게 보낼 연결 정보 한 번에 복사]** 버튼을 누르면 클립보드에 복사됩니다.
 
 ## 미리 준비할 것
 
