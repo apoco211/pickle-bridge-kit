@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pickle PC Bridge 설치 — BuilderStudioLab</title>
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<style>
+  :root { --blue:#2563EB; --blue-dark:#1D4ED8; --ink:#0F172A; --slate:#64748B; --line:#E2E8F0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+    background: linear-gradient(160deg, #F8FAFC 0%, #EEF2FF 55%, #E0EAFF 100%);
+    font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+  }
+  .card {
+    width: 100%; max-width: 520px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 24px;
+    padding: 34px 30px 26px;
+    box-shadow: 0 18px 50px rgba(15, 23, 42, .10);
+    text-align: center;
+  }
+  .brand { margin: 0 0 18px; font-size: 13px; font-weight: 800; letter-spacing: .02em; color: var(--blue); }
+  .brand span { color: var(--slate); font-weight: 600; }
+  h1 { margin: 0 0 8px; font-size: 27px; line-height: 1.3; letter-spacing: -.01em; }
+  .sub { margin: 0 0 24px; color: var(--slate); font-size: 14.5px; line-height: 1.5; }
+  .btn {
+    display: block; width: 100%;
+    padding: 20px 16px;
+    background: var(--blue); color: #fff; text-decoration: none;
+    font-size: 20px; font-weight: 800; line-height: 1.3;
+    border-radius: 16px;
+    box-shadow: 0 10px 24px rgba(37, 99, 235, .35);
+    transition: background .15s ease, transform .1s ease;
+  }
+  .btn:hover { background: var(--blue-dark); }
+  .btn:active { transform: translateY(1px); }
+  .note { margin: 12px 0 22px; color: var(--slate); font-size: 13px; }
+  .note b { color: var(--ink); font-weight: 700; }
+  .steps {
+    list-style: none; margin: 0 0 22px; padding: 16px 18px;
+    background: #F8FAFC; border: 1px solid var(--line); border-radius: 14px; text-align: left;
+  }
+  .steps li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.55; color: #334155; }
+  .steps li + li { margin-top: 8px; }
+  .steps .n {
+    flex: none; width: 22px; height: 22px; margin-top: 1px;
+    border-radius: 50%; background: #DBEAFE; color: var(--blue);
+    font-size: 12px; font-weight: 800;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .alt { margin: 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--slate); }
+  .alt a { color: #334155; font-weight: 700; text-decoration: none; border-bottom: 1px solid #CBD5E1; padding-bottom: 1px; }
+  .alt a:hover { color: var(--blue); border-color: var(--blue); }
+  .dot { margin: 0 8px; color: #CBD5E1; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <p class="brand">BuilderStudioLab <span>· 내 PC 원격 AI 브릿지</span></p>
+    <h1>Pickle PC Bridge 설치</h1>
+    <p class="sub">Windows 10 / 11 · 내려받아 더블클릭하면 바로 설정 화면이 열립니다</p>
+
+    <a class="btn" href="https://github.com/apoco211/pickle-bridge-kit/releases/latest/download/PickleBridgeSetup.exe">⬇ PickleBridgeSetup.exe 다운로드</a>
+    <p class="note">경고(SmartScreen)가 뜨면 <b>[추가 정보] → [실행]</b>을 누르세요.</p>
+
+    <ol class="steps">
+      <li><span class="n">1</span><span>내려받은 <b>PickleBridgeSetup.exe</b>를 더블클릭</span></li>
+      <li><span class="n">2</span><span>열린 설치 화면에서 안내받은 <b>설치 비밀번호</b>를 입력</span></li>
+      <li><span class="n">3</span><span><b>[확인하고 설치 시작]</b> → 진행률·5단계·실시간 로그를 보며 자동 설치</span></li>
+    </ol>
+
+    <p class="alt"><a href="./Pickle-Bridge-Install.bat">Pickle-Bridge-Install.bat 받기</a><span class="dot">·</span><a href="https://github.com/apoco211/pickle-bridge-kit/blob/main/docs/GUIDE.md">상세 매뉴얼</a></p>
+  </main>
+</body>
+</html>
