@@ -7,14 +7,6 @@ PowerShell에서 **한 줄**을 실행하면 깔끔한 **GUI 설치 마법사**�
 브릿지 서버(v2.1, CORS 지원) · 2분 자동복구 워치독 · Windows 작업 스케줄러 · Tailscale Funnel을 자동으로 세팅하고, 마지막에 AI에게 전달할 **접속 주소 + Bearer 토큰**을 한 번에 복사해 주는 키트입니다.
 같이 설치되는 **PC 자가진단·복구 도구**(`브릿지-점검-복구.bat`, 바탕화면 바로가기)와 **폰용 연결 확인 웹앱**(`monitor.html`)으로, 문제가 생겼을 때 PC와 폰에서 바로 상태를 확인하고 복구할 수 있습니다.
 
-![설치 비밀번호 입력 화면](docs/gui-passcode.png)
-
-![설치 마법사 진행 화면](docs/gui-progress.png)
-
-![PC 자가진단·복구 도구](docs/gui-diagnose.png)
-
-![폰용 연결 확인 웹앱](docs/web-monitor.png)
-
 ## 한 줄 설치
 
 ```powershell
