@@ -352,25 +352,253 @@ function Find-Tailscale {
   return $null
 }
 
-function Install-Tailscale {
-  Write-Info 'Tailscale가 설치되어 있지 않아 winget으로 설치를 시도합니다...'
-  $winget = Get-Command 'winget.exe' -ErrorAction SilentlyContinue
-  if (-not $winget) {
-    Write-WarnMsg 'winget 명령을 찾을 수 없습니다. 수동 설치가 필요합니다.'
-    return $null
-  }
+function Convert-ProcessOutputToText {
+  # 외부 프로그램 출력 바이트를 한글 깨짐 없이 문자열로 바꿉니다.
+  #  winget 은 UTF-8 로 출력하는 경우가 많고, 한국어 Windows 기본 코드페이지(CP949)로
+  #  나오는 경우도 있어서 UTF-8(엄격 모드)을 먼저 시도하고 실패하면 CP949 로 읽습니다.
+  param([byte[]]$Bytes)
+  if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return '' }
   try {
-    $out = (& winget.exe install -e --id Tailscale.Tailscale --accept-package-agreements --accept-source-agreements 2>&1 | Out-String)
-    Write-Info 'winget 출력 (마지막 부분):'
-    ($out -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 6) | ForEach-Object { Write-Info ([string]$_).Trim() }
-  } catch {
-    Write-WarnMsg ('winget 실행 오류: ' + $_.Exception.Message)
+    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    return $strictUtf8.GetString($Bytes)
+  } catch { }
+  try {
+    return [System.Text.Encoding]::GetEncoding(949).GetString($Bytes)
+  } catch { }
+  return [System.Text.Encoding]::UTF8.GetString($Bytes)
+}
+
+function Invoke-CaptureProcessText {
+  # 외부 콘솔 프로그램(winget 등)을 실행하고 표준출력+표준오류를 한글 깨짐 없이 돌려줍니다.
+  #  - 대기 중에도 Wait-Ui 로 GUI 메시지 루프를 돌려 설치 창이 멈추지 않게 합니다.
+  #  - [Console]::OutputEncoding 은 콘솔이 없는 exe(ps2exe -noConsole)에서 오류가 날 수 있어 try/catch 로 감쌉니다.
+  param([string]$FilePath, [string[]]$Arguments = @(), [int]$TimeoutSec = 900)
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FilePath
+  $argLine = @()
+  foreach ($a in $Arguments) {
+    $s = [string]$a
+    if ($s -match '[\s"]') { $argLine += ('"' + ($s -replace '"', '\"') + '"') } else { $argLine += $s }
   }
-  for ($i = 0; $i -lt 24; $i++) {
-    Wait-Ui 5000
+  $psi.Arguments = ($argLine -join ' ')
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+
+  $prevOutEnc = $null
+  try { $prevOutEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
+  $p = $null
+  $outMs = New-Object System.IO.MemoryStream
+  $errMs = New-Object System.IO.MemoryStream
+  try {
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $outTask = $p.StandardOutput.BaseStream.CopyToAsync($outMs)
+    $errTask = $p.StandardError.BaseStream.CopyToAsync($errMs)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $timedOut = $false
+    while (-not $p.HasExited) {
+      if ((Get-Date) -gt $deadline) { $timedOut = $true; break }
+      Wait-Ui 200
+    }
+    if ($timedOut) { try { $p.Kill() } catch { } }
+    try { [void]$p.WaitForExit(5000) } catch { }
+    try { [void]$outTask.Wait(3000) } catch { }
+    try { [void]$errTask.Wait(3000) } catch { }
+    $exitCode = -1
+    if (-not $timedOut) { try { $exitCode = $p.ExitCode } catch { } }
+    $outText = Convert-ProcessOutputToText ($outMs.ToArray())
+    $errText = Convert-ProcessOutputToText ($errMs.ToArray())
+    $all = ($outText + "`n" + $errText).Trim()
+    return [pscustomobject]@{ ExitCode = $exitCode; Output = $all; TimedOut = $timedOut }
+  } finally {
+    if ($p) {
+      try { if (-not $p.HasExited) { $p.Kill() } } catch { }
+      try { $p.Dispose() } catch { }
+    }
+    try { $outMs.Dispose() } catch { }
+    try { $errMs.Dispose() } catch { }
+    if ($null -ne $prevOutEnc) { try { [Console]::OutputEncoding = $prevOutEnc } catch { } }
+  }
+}
+
+function Wait-TailscaleInstalled {
+  param([int]$Attempts = 24, [int]$IntervalMs = 5000)
+  for ($i = 0; $i -lt $Attempts; $i++) {
     $found = Find-Tailscale
     if ($found) { return $found }
+    Wait-Ui $IntervalMs
   }
+  return $null
+}
+
+function Install-TailscaleFromExe {
+  # winget 설치 실패(오류 1603 등) 또는 설치 후 tailscale.exe 미발견 시 자동 폴백.
+  # 공식 최신 주소는 302 리다이렉트됩니다. (2026-12-23 확인: /stable/tailscale-setup-latest.exe
+  #   -> 302 /stable/tailscale-setup-1.106.6.exe, HTTP 200, 약 1.1MB, Tailscale Inc. 코드서명, WiX Burn 설치기)
+  $url = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe'
+  if ([string]::IsNullOrWhiteSpace($env:TEMP)) {
+    Write-WarnMsg '임시 폴더(TEMP)를 찾지 못해 자동 설치 파일을 내려받을 수 없습니다.'
+    return $null
+  }
+  $exe = Join-Path $env:TEMP 'tailscale-setup.exe'
+  $prevProgress = $null
+  try { $prevProgress = $ProgressPreference; $ProgressPreference = 'SilentlyContinue' } catch { }
+  try {
+    try { if (Test-Path $exe) { Remove-Item -Path $exe -Force -ErrorAction SilentlyContinue } } catch { }
+    Write-Info ('Tailscale 공식 설치 파일을 내려받습니다: ' + $url)
+    try {
+      Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing -ErrorAction Stop
+    } catch {
+      Write-WarnMsg ('설치 파일 다운로드 실패: ' + $_.Exception.Message)
+      return $null
+    }
+    if (-not (Test-Path $exe)) {
+      Write-WarnMsg '설치 파일이 내려받아지지 않았습니다.'
+      return $null
+    }
+    $size = 0
+    try { $size = (Get-Item -Path $exe).Length } catch { }
+    if ($size -lt 200000) {
+      Write-WarnMsg ('내려받은 설치 파일이 너무 작습니다 (' + $size + ' bytes). 자동 설치를 중단합니다.')
+      return $null
+    }
+    Write-Ok ('설치 파일 다운로드 완료 (' + [Math]::Round($size / 1MB, 1) + ' MB)')
+
+    # 내려받은 파일의 코드 서명 확인 (위·변조/다른 서명자면 자동 실행하지 않음)
+    try {
+      $sig = Get-AuthenticodeSignature -FilePath $exe -ErrorAction Stop
+      $sigStatus = [string]$sig.Status
+      $signer = ''
+      try { if ($sig.SignerCertificate) { $signer = [string]$sig.SignerCertificate.Subject } } catch { }
+      if ($sigStatus -eq 'Valid') {
+        if ($signer -and ($signer -notmatch 'Tailscale')) {
+          Write-WarnMsg ('설치 파일 서명자가 Tailscale이 아닙니다: ' + $signer)
+          return $null
+        }
+        Write-Ok '설치 파일 서명 확인 완료 (Tailscale Inc.)'
+      } elseif ($sigStatus -eq 'HashMismatch' -or $sigStatus -eq 'NotSigned') {
+        Write-WarnMsg ('설치 파일 서명이 올바르지 않습니다 (' + $sigStatus + '). 자동 설치를 중단합니다.')
+        return $null
+      } else {
+        Write-Info ('설치 파일 서명 상태: ' + $sigStatus + ' — 설치는 계속 진행합니다.')
+      }
+    } catch {
+      Write-Info ('설치 파일 서명 확인을 건너뜁니다: ' + $_.Exception.Message)
+    }
+
+    Write-Info 'Tailscale 자동 설치를 시작합니다 (/install /quiet /norestart) — 내려받기·설치에 몇 분 걸릴 수 있습니다...'
+    $code = $null
+    $proc = $null
+    try {
+      $proc = Start-Process -FilePath $exe -ArgumentList @('/install', '/quiet', '/norestart') -PassThru -ErrorAction Stop
+    } catch {
+      Write-WarnMsg ('자동 설치 실행 오류: ' + $_.Exception.Message)
+    }
+    $quietStillRunning = $false
+    if ($proc) {
+      $deadline = (Get-Date).AddSeconds(900)
+      while ((Get-Date) -lt $deadline) {
+        $alive = $true
+        try { $alive = -not $proc.HasExited } catch { $alive = $false }
+        if (-not $alive) { break }
+        Wait-Ui 300
+      }
+      try { if (-not $proc.HasExited) { $quietStillRunning = $true } } catch { }
+      try { if ($proc.HasExited) { $code = $proc.ExitCode } } catch { }
+      try { $proc.Dispose() } catch { }
+      if ($null -ne $code) { Write-Info ('설치 프로그램 종료 코드: ' + $code) }
+    }
+
+    $found = Wait-TailscaleInstalled -Attempts 12 -IntervalMs 5000
+    if ($found) {
+      Write-Ok ('Tailscale 설치 완료: ' + $found)
+      return $found
+    }
+    if ($quietStillRunning) {
+      Write-WarnMsg '자동 설치가 아직 진행 중입니다. 잠시 기다린 뒤 [재확인]을 누르거나 이 스크립트를 다시 실행해 주세요.'
+      return $null
+    }
+
+    # 무인(/quiet) 설치가 끝나지 않았으면 일반 설치 창을 띄워 사용자가 [Install]을 누르게 합니다.
+    Write-WarnMsg '무인 설치가 완료되지 않아 일반 설치 창을 엽니다. 창에서 [Install] 버튼을 눌러 주세요...'
+    $proc2 = $null
+    try {
+      $proc2 = Start-Process -FilePath $exe -PassThru -ErrorAction Stop
+    } catch {
+      Write-WarnMsg ('설치 창 실행 오류: ' + $_.Exception.Message)
+    }
+    if ($proc2) {
+      $deadline2 = (Get-Date).AddSeconds(240)
+      while ((Get-Date) -lt $deadline2) {
+        $alive2 = $true
+        try { $alive2 = -not $proc2.HasExited } catch { $alive2 = $false }
+        if (-not $alive2) { break }
+        $found = Find-Tailscale
+        if ($found) { break }
+        Wait-Ui 500
+      }
+      try { $proc2.Dispose() } catch { }
+    }
+    $found = Wait-TailscaleInstalled -Attempts 12 -IntervalMs 5000
+    if ($found) {
+      Write-Ok ('Tailscale 설치 완료: ' + $found)
+      return $found
+    }
+    return $null
+  } finally {
+    if ($null -ne $prevProgress) { try { $ProgressPreference = $prevProgress } catch { } }
+    try { if (Test-Path $exe) { Remove-Item -Path $exe -Force -ErrorAction SilentlyContinue } } catch { }
+  }
+}
+
+function Install-Tailscale {
+  Write-Info 'Tailscale가 설치되어 있지 않아 자동 설치를 시도합니다...'
+
+  # 1) winget 시도 (출력은 UTF-8 로 디코딩해 한글 로그 깨짐 방지)
+  $winget = Get-Command 'winget.exe' -ErrorAction SilentlyContinue
+  if ($winget) {
+    $wingetExe = 'winget.exe'
+    try { if ($winget.Source) { $wingetExe = [string]$winget.Source } } catch { }
+    Write-Info '1) winget으로 설치를 시도합니다...'
+    $wingetExit = $null
+    try {
+      $r = Invoke-CaptureProcessText -FilePath $wingetExe -Arguments @('install', '-e', '--id', 'Tailscale.Tailscale', '--accept-package-agreements', '--accept-source-agreements') -TimeoutSec 900
+      $wingetExit = $r.ExitCode
+      if ($r.TimedOut) { Write-WarnMsg 'winget 응답이 없어 시간 초과로 중단했습니다.' }
+      $lines = @($r.Output -split "`n" | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+      if ($lines.Count -gt 0) {
+        Write-Info 'winget 출력 (마지막 부분):'
+        $lines | Select-Object -Last 6 | ForEach-Object { Write-Info $_ }
+      }
+    } catch [System.OperationCanceledException] {
+      throw
+    } catch {
+      Write-WarnMsg ('winget 실행 오류: ' + $_.Exception.Message)
+    }
+    if ($null -ne $wingetExit -and $wingetExit -eq 0) {
+      $found = Wait-TailscaleInstalled -Attempts 12 -IntervalMs 5000
+      if ($found) {
+        Write-Ok ('winget으로 Tailscale 설치 완료: ' + $found)
+        return $found
+      }
+      Write-WarnMsg 'winget 설치는 끝났지만 tailscale.exe를 찾지 못했습니다.'
+    } elseif ($null -ne $wingetExit) {
+      Write-WarnMsg ('winget 설치 실패 (종료 코드 ' + $wingetExit + ').')
+    }
+  } else {
+    Write-WarnMsg 'winget 명령을 찾을 수 없습니다.'
+  }
+
+  # 2) 자동 폴백: 공식 설치 파일(.exe) 다운로드 후 설치
+  Write-WarnMsg '공식 설치 파일(.exe) 자동 폴백으로 전환합니다...'
+  $tsPath = Install-TailscaleFromExe
+  if ($tsPath) { return $tsPath }
+
+  Write-WarnMsg 'Tailscale 자동 설치를 완료하지 못했습니다. 아래 [Tailscale 다운로드 페이지 열기] 버튼으로 직접 설치한 뒤 이 스크립트를 다시 실행해 주세요.'
   return $null
 }
 
