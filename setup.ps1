@@ -49,7 +49,7 @@ $TaskBridge   = 'PicklePCBridge'
 $TaskWatchdog = 'PicklePCWatchdog'
 $KitRepoUrl   = 'https://github.com/apoco211/pickle-bridge-kit'
 $SetupUrl     = 'https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1'
-$script:CopyButtonText = '📋 AI에게 보낼 연결 정보 한 번에 복사'
+$script:CopyButtonText = '👇 📋 접속 정보 복사 — AI에게 보낼 연결 정보 한 번에'
 
 $script:IsWin = ($env:OS -eq 'Windows_NT') -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
 
@@ -1726,8 +1726,8 @@ function Show-CompletionUi {
       $ui.BadgePublic.BackColor = Get-UiColor '#D97706'
     }
     if ($Result.FunnelOk -and $Result.PublicBase) {
-      $ui.BadgeFunnel.Text = '✓ Funnel 연결됨'
-      $ui.BadgeFunnel.BackColor = Get-UiColor '#2563EB'
+      $ui.BadgeFunnel.Text = '✓ 연결 완료 · Funnel 정상'
+      $ui.BadgeFunnel.BackColor = Get-UiColor '#16A34A'
     } else {
       $ui.BadgeFunnel.Text = '! Funnel 확인 필요'
       $ui.BadgeFunnel.BackColor = Get-UiColor '#D97706'
@@ -1740,7 +1740,7 @@ function Show-CompletionUi {
     $ui.SavedPathLabel.Text = '저장 위치: ' + $InfoFile
 
     Set-ActionButtons -Mode 'openinfo'
-    Set-StatusUi '설치 완료 — [AI에게 보낼 연결 정보 한 번에 복사]를 눌러 AI에게 전달하세요' '#16A34A'
+    Set-StatusUi '설치 완료 — 아래 초록색 [접속 정보 복사] 버튼을 눌러 AI에게 전달하세요' '#16A34A'
     Set-ProgressUi 100
     Pump-Ui
   } catch { }
@@ -1983,7 +1983,7 @@ function Build-InstallerUi {
   $complete.Controls.Add($lblDone)
 
   $lblDoneSub = New-Object System.Windows.Forms.Label
-  $lblDoneSub.Text = '아래 연결 정보를 AI에게 전달하면 바로 사용할 수 있습니다.'
+  $lblDoneSub.Text = '아래 초록색 [접속 정보 복사] 버튼을 누르면 AI에게 전달할 연결 정보가 한 번에 복사됩니다.'
   $lblDoneSub.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]9.5)
   $lblDoneSub.ForeColor = Get-UiColor '#475569'
   $lblDoneSub.BackColor = [System.Drawing.Color]::White
@@ -2052,11 +2052,11 @@ function Build-InstallerUi {
   $ui.BadgePublic = $badgePublic
 
   $badgeFunnel = New-Object System.Windows.Forms.Label
-  $badgeFunnel.Text = '✓ Funnel 연결됨'
+  $badgeFunnel.Text = '✓ 연결 완료 · Funnel 정상'
   $badgeFunnel.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]8.5, [System.Drawing.FontStyle]::Bold)
   $badgeFunnel.ForeColor = [System.Drawing.Color]::White
-  $badgeFunnel.BackColor = Get-UiColor '#2563EB'
-  $badgeFunnel.Size = New-Object System.Drawing.Size(160, 26)
+  $badgeFunnel.BackColor = Get-UiColor '#16A34A'
+  $badgeFunnel.Size = New-Object System.Drawing.Size(200, 26)
   $badgeFunnel.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
   $badgeFunnel.Location = New-Object System.Drawing.Point(420, 196)
   $complete.Controls.Add($badgeFunnel)
@@ -2064,17 +2064,18 @@ function Build-InstallerUi {
 
   $copyBtn = New-Object System.Windows.Forms.Button
   $copyBtn.Text = $script:CopyButtonText
-  $copyBtn.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]13.0, [System.Drawing.FontStyle]::Bold)
+  $copyBtn.Font = New-Object System.Drawing.Font('Malgun Gothic', [float]15.0, [System.Drawing.FontStyle]::Bold)
   $copyBtn.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-  $copyBtn.FlatAppearance.BorderSize = 0
+  $copyBtn.FlatAppearance.BorderSize = 3
+  $copyBtn.FlatAppearance.BorderColor = Get-UiColor '#14532D'
   $copyBtn.FlatAppearance.MouseOverBackColor = Get-UiColor '#15803D'
   $copyBtn.FlatAppearance.MouseDownBackColor = Get-UiColor '#166534'
   $copyBtn.BackColor = Get-UiColor '#16A34A'
   $copyBtn.ForeColor = [System.Drawing.Color]::White
   $copyBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
   $copyBtn.UseVisualStyleBackColor = $false
-  $copyBtn.Location = New-Object System.Drawing.Point(26, 232)
-  $copyBtn.Size = New-Object System.Drawing.Size(706, 54)
+  $copyBtn.Location = New-Object System.Drawing.Point(26, 228)
+  $copyBtn.Size = New-Object System.Drawing.Size(706, 60)
   $copyBtn.Add_Click({
     try {
       $ui = $script:Ui
@@ -2105,7 +2106,7 @@ function Build-InstallerUi {
     } catch { }
   })
   $complete.Controls.Add($copyBtn)
-  Set-ButtonEmoji $copyBtn '13'
+  Set-ButtonEmoji $copyBtn '15'
   $ui.CopyButton = $copyBtn
 
   $copyFb = New-Object System.Windows.Forms.Label
@@ -2349,7 +2350,7 @@ function Build-InstallerUi {
   # 이모지가 들어간 버튼은 Segoe UI Emoji 글꼴로 지정합니다 (한글은 자동 대체 표시).
   Set-ButtonEmoji $ui.BtnPrimary '10.5'
   Set-ButtonEmoji $ui.BtnSecondary '10'
-  Set-ButtonEmoji $ui.CopyButton '13'
+  Set-ButtonEmoji $ui.CopyButton '15'
 
   $script:Ui = $ui
   return $form
