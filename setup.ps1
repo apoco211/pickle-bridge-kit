@@ -758,20 +758,81 @@ function Install-Tailscale {
   return $null
 }
 
+function Get-TailscaleStatusText {
+  # tailscale status --json 원문을 돌려줍니다.
+  #  - ps2exe(콘솔 없는 GUI exe)에서도 stdout 바이트를 UTF-8 로 안전하게 읽도록
+  #    Invoke-CaptureProcessText 를 먼저 시도하고, 비어 있으면 기존 방식으로 폴백합니다.
+  param([string]$Ts)
+  $raw = ''
+  try {
+    $r = Invoke-CaptureProcessText -FilePath $Ts -Arguments @('status', '--json') -TimeoutSec 10
+    if ($r -and -not $r.TimedOut -and $r.Output) { $raw = [string]$r.Output }
+  } catch { }
+  if (-not $raw -or -not $raw.Trim()) {
+    try { $raw = (& $Ts status --json 2>$null | Out-String) } catch { $raw = '' }
+  }
+  if ($null -eq $raw) { return '' }
+  return ([string]$raw)
+}
+
+function ConvertFrom-TailscaleJsonText {
+  # ConvertFrom-Json 이 실패해도(앞뒤 경고/로그 잡음, 인코딩 깨짐 등)
+  # 원문의 첫 '{' ~ 마지막 '}' 구간을 잘라 한 번 더 시도합니다.
+  param([string]$Text)
+  if (-not $Text -or -not $Text.Trim()) { return $null }
+  $t = $Text.Trim()
+  $tries = @($t)
+  $i = $t.IndexOf('{')
+  $j = $t.LastIndexOf('}')
+  if ($i -ge 0 -and $j -gt $i) {
+    $inner = $t.Substring($i, ($j - $i + 1))
+    if ($inner -ne $t) { $tries += $inner }
+  }
+  foreach ($c in $tries) {
+    try {
+      $obj = ($c | ConvertFrom-Json)
+      if ($null -ne $obj) { return $obj }
+    } catch { }
+  }
+  return $null
+}
+
 function Get-TailscaleState {
   param([string]$Ts)
   try {
-    $raw = (& $Ts status --json 2>$null | Out-String)
+    $raw = Get-TailscaleStatusText $Ts
     if (-not $raw -or -not $raw.Trim()) { return $null }
-    return ($raw | ConvertFrom-Json)
+    return (ConvertFrom-TailscaleJsonText $raw)
   } catch { return $null }
 }
 
+function Get-TailscaleStatusOneLine {
+  # GUI 로그에 남길 1줄 진단용 문자열 — 토큰/키/로그인 URL 값은 가리고 앞 120자만 씁니다.
+  param([string]$Raw)
+  $one = ''
+  if ($Raw) { $one = ([string]$Raw -replace '\s+', ' ').Trim() }
+  if (-not $one) { return '(빈 응답)' }
+  $one = [regex]::Replace($one, '(?i)("(?:AuthURL|Key|MachineKey|NodeKey|AuthKey|Token)"\s*:\s*")([^"]*)(")', '$1***$3')
+  if ($one.Length -gt 120) { $one = $one.Substring(0, 120) }
+  return $one
+}
+
+function Write-TailscaleStatusDiag {
+  param([string]$Ts)
+  $raw = ''
+  try { $raw = Get-TailscaleStatusText $Ts } catch { $raw = '' }
+  Write-Info ('[진단] tailscale status: ' + (Get-TailscaleStatusOneLine $raw))
+}
+
 function Test-TailscaleRunning {
+  # ConvertFrom-Json 판정 OR 원문 정규식 판정 — 어떤 환경에서도 Running 을 놓치지 않게 합니다.
   param([string]$Ts)
   try {
-    $st = Get-TailscaleState $Ts
+    $raw = Get-TailscaleStatusText $Ts
+    if (-not $raw -or -not $raw.Trim()) { return $false }
+    $st = ConvertFrom-TailscaleJsonText $raw
     if ($st -and $st.BackendState -eq 'Running') { return $true }
+    if ($raw -match '"BackendState"\s*:\s*"Running"') { return $true }
   } catch { }
   return $false
 }
@@ -1177,6 +1238,7 @@ function Wait-TailscaleLoginInteractive {
         Write-Ok 'Tailscale 로그인 완료!'
         return $true
       }
+      Write-TailscaleStatusDiag $Ts
       Set-StatusUi '아직 Tailscale 로그인이 확인되지 않았습니다 — 브라우저 로그인 후 [재확인]을 눌러 주세요' '#B45309'
       $lastCheck = Get-Date
     }
