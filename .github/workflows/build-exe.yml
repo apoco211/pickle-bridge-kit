@@ -1,0 +1,113 @@
+name: Build PickleBridgeSetup.exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths:
+      - 'setup.ps1'
+      - '.github/workflows/build-exe.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ps2exe
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module ps2exe -Scope CurrentUser -MinimumVersion 1.0.18 -Force -AllowClobber
+          Import-Module ps2exe -Force
+          Get-Command Invoke-PS2EXE | Out-String
+
+      - name: Compile setup.ps1 to PickleBridgeSetup.exe
+        shell: pwsh
+        run: |
+          # ps2exe embeds and reads the script as UTF-8. Normalize a copy to UTF-8 with BOM so Korean text survives the round-trip.
+          $src = Join-Path $PWD 'setup.ps1'
+          New-Item -ItemType Directory -Path 'build', 'dist' -Force | Out-Null
+          $text = [System.IO.File]::ReadAllText($src, [System.Text.Encoding]::UTF8)
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'build\setup.ps1'), $text, (New-Object System.Text.UTF8Encoding($true)))
+
+          # -noConsole : WinForms GUI app, no black console window
+          # -noOutput  : no ps2exe MessageBox popups for Write-Host (the wizard draws its own GUI log)
+          # -STA       : WinForms apartment state (clipboard, dialogs)
+          # no -noError: unexpected script errors still surface as an error MessageBox
+          Invoke-PS2EXE -inputFile 'build\setup.ps1' -outputFile 'dist\PickleBridgeSetup.exe' `
+            -noConsole -noOutput -STA `
+            -title 'Pickle PC Bridge Setup' -product 'Pickle PC Bridge' -company 'BuilderStudioLab' `
+            -description 'Pickle PC Bridge GUI installer wizard' -version '1.0.0.0'
+
+          if (-not (Test-Path 'dist\PickleBridgeSetup.exe')) { throw 'PickleBridgeSetup.exe was not created' }
+          $exe = Get-Item 'dist\PickleBridgeSetup.exe'
+          if ($exe.Length -lt 20000) { throw "PickleBridgeSetup.exe is too small ($($exe.Length) bytes)" }
+          $sha = (Get-FileHash 'dist\PickleBridgeSetup.exe' -Algorithm SHA256).Hash
+          "EXE_SIZE=$($exe.Length)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EXE_SHA256=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Built: $($exe.Length) bytes, SHA256 $sha"
+
+      - name: Verify embedded script (UTF-8 / Korean text intact)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'build\verify' -Force | Out-Null
+          $exe = Join-Path $PWD 'dist\PickleBridgeSetup.exe'
+          $out = Join-Path $PWD 'build\verify\setup.extracted.ps1'
+          $p = Start-Process -FilePath $exe -ArgumentList ('-extract:' + $out) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "exe -extract exited with $($p.ExitCode)" }
+          if (-not (Test-Path $out)) { throw 'embedded script was not extracted' }
+          $extracted = [System.IO.File]::ReadAllText($out, [System.Text.Encoding]::UTF8)
+          $source = [System.IO.File]::ReadAllText((Join-Path $PWD 'setup.ps1'), [System.Text.Encoding]::UTF8)
+          if ($extracted.Length -ne $source.Length) { throw "extracted script length differs: $($extracted.Length) vs $($source.Length)" }
+          if ($extracted -ne $source) { throw 'extracted script content differs from setup.ps1' }
+          foreach ($needle in @('설치 비밀번호', '설치 마법사', 'AI에게 보낼 연결 정보')) {
+            if (-not $extracted.Contains($needle)) { throw "Korean text missing after round-trip: $needle" }
+          }
+          Write-Output 'Embedded script matches setup.ps1 and Korean text is intact.'
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PickleBridgeSetup
+          path: dist/PickleBridgeSetup.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $tag = 'v1.0.' + $env:GITHUB_RUN_NUMBER
+          }
+          $notes = @(
+            'PickleBridgeSetup.exe — Pickle PC Bridge GUI 설치 마법사 (setup.ps1 자동 빌드)'
+            ''
+            '- 내려받아 더블클릭하면 바로 GUI 설정 화면이 열립니다. (Windows 10 / 11)'
+            '- 안내받은 설치 비밀번호를 입력하면 5단계 자동 설치가 시작됩니다.'
+            "- 크기: $env:EXE_SIZE bytes"
+            "- SHA256: $env:EXE_SHA256"
+            "- 빌드 커밋: $env:GITHUB_SHA"
+          ) -join "`n"
+          $notesPath = Join-Path $PWD 'build\release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag 'dist\PickleBridgeSetup.exe' --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "PickleBridgeSetup $tag" --notes-file $notesPath --latest
+          } else {
+            gh release upload $tag 'dist\PickleBridgeSetup.exe' --repo $env:GITHUB_REPOSITORY --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release failed ($LASTEXITCODE)" }
+          "## PickleBridgeSetup.exe ($tag)`n- size: $env:EXE_SIZE bytes`n- sha256: $env:EXE_SHA256" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
