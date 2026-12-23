@@ -26,6 +26,11 @@ irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 
 - 관리자 권한은 없어도 대부분 그대로 설치됩니다. (권한이 없으면 절전 설정 자동 변경만 건너뛰고 안내를 보여 줍니다)
 - 스크립트를 여러 번 다시 실행해도 안전합니다. 기존 설치는 `C:\pickle-bridge\backup-<시각>` 으로 자동 백업되고, **새 32자리 랜덤 토큰**으로 교체됩니다.
 
+### 더블클릭 간편 설치 (Windows)
+
+1. [`Pickle-Bridge-Install.bat`](./Pickle-Bridge-Install.bat) 파일을 내려받아 **더블클릭**하면 위 설치 마법사가 그대로 실행됩니다.
+2. **Windows의 PC 보호**(SmartScreen) 경고가 뜨면 **[추가 정보] → [실행]** 을 누릅니다.
+
 ## GUI 설치 마법사 화면
 
 - **설치 시작 전 비밀번호 입력 화면**: 마법사 창이 열리면 설치가 바로 시작되지 않고, 같은 `BuilderStudioLab · 내 PC 원격 AI 브릿지 설치` 헤더 아래에
