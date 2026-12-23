@@ -555,8 +555,156 @@ function Install-TailscaleFromExe {
   }
 }
 
+function Ensure-TailscaleRequiredServices {
+  # Tailscale 설치 전에 Windows 필수 서비스 4종의 상태를 점검하고 꺼져 있으면 복구합니다.
+  #  - Dnscache(DNS Client), iphlpsvc(IP Helper), netprofm(Network List Service), WinHttpAutoProxySvc
+  #  - 실측 사례: Windows 10 21H2 에서 Dnscache 가 Stopped/Disabled → winget·공식 .exe 모두 1603(0x80070643) 실패
+  #  - 전부 Running 이면 로그 없이 'Ok' 로 통과합니다. (일반 PC 무간섭 · 재부팅 안내 없음)
+  #  - Disabled 는 '사용함(자동)'으로 바꾸되, 재부팅해야 켜지는 서비스(Dnscache 등)가 있으면
+  #    설치를 밀어붙이지 않고(1603 방지) 재부팅 후 재실행을 안내한 뒤 안전 중단합니다. 재부팅을 자동 실행하지 않습니다.
+  #  - 반환값: 'Ok' | 'RebootRequired' | 'ManualRequired'
+  $names = @('Dnscache', 'iphlpsvc', 'netprofm', 'WinHttpAutoProxySvc')
+  $changed = @()
+  $manual  = @()
+  $rebootNeed = $false
+
+  foreach ($name in $names) {
+    $svc = $null
+    try { $svc = Get-Service -Name $name -ErrorAction SilentlyContinue } catch { }
+    if ($null -eq $svc) { continue }
+    try {
+      if ([string]$svc.Status -eq 'Running') { continue }
+
+      # '사용 안 함(Disabled)' 판정은 레지스트리 Start=4 로 합니다.
+      # (Windows PowerShell 5.1 의 Get-Service 에는 StartType 속성이 없습니다)
+      $startVal = $null
+      try {
+        $svcKey = Get-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name 'Start' -ErrorAction Stop
+        if ($null -ne $svcKey -and $null -ne $svcKey.Start) { $startVal = [int]$svcKey.Start }
+      } catch { }
+      if ($null -eq $startVal) {
+        try {
+          $qcOut = (& sc.exe qc $name 2>$null | Out-String)
+          if ($qcOut -match 'START_TYPE\s*:\s*4|DISABLED') { $startVal = 4 }
+        } catch { }
+      }
+      $isDisabled = ($startVal -eq 4)
+
+      if (-not $isDisabled) {
+        # 멈춰 있지만 '사용 안 함'은 아님 → 시작 시도 후 정상 진행
+        try {
+          Start-Service -Name $name -ErrorAction Stop
+          try { $svc.Refresh() } catch { }
+          if ([string]$svc.Status -eq 'Running') {
+            Write-Ok ('멈춰 있던 필수 Windows 서비스를 다시 시작했습니다: ' + $name)
+            continue
+          }
+        } catch { }
+        Write-WarnMsg ('필수 Windows 서비스(' + $name + ')가 멈춰 있지만 자동으로 시작하지 못했습니다. (현재: ' + [string]$svc.Status + ')')
+        $manual += ('Start-Service ' + $name)
+        continue
+      }
+
+      # '사용 안 함(Disabled)' 상태
+      $changed += $name
+      if ($name -eq 'Dnscache') {
+        # Disabled 면 Set-Service 가 막히는 경우가 있어 레지스트리 Start=2(자동)로 직접 변경합니다.
+        # 이 변경은 재부팅 1회 후에 적용됩니다.
+        $regArgs = @('add', 'HKLM\SYSTEM\CurrentControlSet\Services\Dnscache', '/v', 'Start', '/t', 'REG_DWORD', '/d', '2', '/f')
+        $regOk = $false
+        try {
+          $r = Invoke-CaptureProcessText -FilePath 'reg.exe' -Arguments $regArgs -TimeoutSec 60
+          $regOut = [string]$r.Output
+          if ($regOut -and $regOut.Trim()) {
+            ($regOut -split "`n" | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) | Select-Object -Last 3 | ForEach-Object { Write-Info ('reg.exe: ' + $_) }
+          }
+          if ($r.ExitCode -eq 0) { $regOk = $true }
+        } catch { }
+        if ($regOk) {
+          $rebootNeed = $true
+          Write-WarnMsg 'Windows 필수 서비스 Dnscache 가 ''사용 안 함(Disabled)'' 상태여서 레지스트리 Start=2(사용함/자동)로 바꿨습니다. → 재부팅 후 적용됩니다.'
+        } else {
+          $rebootNeed = $true
+          Write-WarnMsg 'Windows 필수 서비스 Dnscache 를 ''사용함(자동)''으로 바꾸지 못했습니다.'
+          $manual += 'reg add "HKLM\SYSTEM\CurrentControlSet\Services\Dnscache" /v Start /t REG_DWORD /d 2 /f'
+        }
+      } else {
+        # 그 외 서비스: Set-Service -StartupType Automatic + Start-Service 시도 (실패 시 레지스트리 Start=2 보조)
+        $changedOk = $false
+        try {
+          Set-Service -Name $name -StartupType Automatic -ErrorAction Stop
+          $changedOk = $true
+        } catch { }
+        if (-not $changedOk) {
+          try {
+            $r2 = Invoke-CaptureProcessText -FilePath 'reg.exe' -Arguments @('add', ('HKLM\SYSTEM\CurrentControlSet\Services\' + $name), '/v', 'Start', '/t', 'REG_DWORD', '/d', '2', '/f') -TimeoutSec 60
+            if ($r2.ExitCode -eq 0) { $changedOk = $true }
+          } catch { }
+        }
+        if (-not $changedOk) {
+          Write-WarnMsg ('Windows 필수 서비스(' + $name + ')를 ''사용함(자동)''으로 바꾸지 못했습니다.')
+          $manual += ('sc config ' + $name + ' start= auto')
+          continue
+        }
+        $started = $false
+        try {
+          Start-Service -Name $name -ErrorAction Stop
+          try { $svc.Refresh() } catch { }
+          if ([string]$svc.Status -eq 'Running') { $started = $true }
+        } catch { }
+        if ($started) {
+          Write-Ok ('Windows 필수 서비스(' + $name + ')를 ''사용함(자동)''으로 바꾸고 시작했습니다.')
+        } else {
+          $rebootNeed = $true
+          Write-WarnMsg ('Windows 필수 서비스(' + $name + ')를 ''사용함(자동)''으로 바꿨습니다. (아직 시작 전 → 재부팅 후 적용)')
+        }
+      }
+    } catch { }
+  }
+
+  if ($manual.Count -gt 0) {
+    Write-WarnMsg 'Windows 필수 서비스를 자동으로 바꾸지 못한 항목이 있습니다. 관리자 권한 명령 프롬프트에서 아래 명령을 한 번 실행해 주세요:'
+    foreach ($m in $manual) { Write-Info ('수동 조치 명령: ' + $m) }
+    Write-Info '명령 실행 후 PC를 1회 재부팅한 뒤 이 설치 파일을 다시 실행해 주세요.'
+    return 'ManualRequired'
+  }
+
+  if ($rebootNeed) {
+    $label = 'Dnscache 등'
+    if ($changed.Count -gt 0) { $label = ($changed -join ', ') + ' 등' }
+    $line1 = '[조치] Windows 필수 서비스(' + $label + ')가 꺼져 있어 자동으로 ''사용함(자동)''으로 바꿨습니다.'
+    $line2 = 'PC를 1회 재부팅한 뒤 이 설치 파일을 다시 실행해 주세요.'
+    Write-Host ''
+    Write-Host ('  ' + $line1) -ForegroundColor Yellow
+    Write-Host ('  ' + $line2) -ForegroundColor Yellow
+    Write-Host ''
+    Push-UiLog 'warn' $line1
+    Push-UiLog 'warn' $line2
+    # GUI 로 실행 중이면 같은 내용을 안내 창으로 한 번 더 보여 줍니다. (확인 버튼만 · 재부팅 강제 실행 없음)
+    if ($null -ne $script:Ui) {
+      try {
+        $owner = $null
+        try { $owner = $script:Ui.Form } catch { }
+        $mbText = $line1 + "`r`n" + $line2
+        if ($null -ne $owner) {
+          [void][System.Windows.Forms.MessageBox]::Show($owner, $mbText, 'Pickle PC Bridge 설치', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        } else {
+          [void][System.Windows.Forms.MessageBox]::Show($mbText, 'Pickle PC Bridge 설치', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        }
+      } catch { }
+    }
+    return 'RebootRequired'
+  }
+
+  return 'Ok'
+}
+
 function Install-Tailscale {
   Write-Info 'Tailscale가 설치되어 있지 않아 자동 설치를 시도합니다...'
+
+  # 0) 설치 전 필수 Windows 서비스 점검 (전부 정상이면 아무 로그 없이 통과)
+  $svcState = Ensure-TailscaleRequiredServices
+  if ($svcState -eq 'RebootRequired' -or $svcState -eq 'ManualRequired') { return $null }
 
   # 1) winget 시도 (출력은 UTF-8 로 디코딩해 한글 로그 깨짐 방지)
   $winget = Get-Command 'winget.exe' -ErrorAction SilentlyContinue
@@ -593,10 +741,18 @@ function Install-Tailscale {
     Write-WarnMsg 'winget 명령을 찾을 수 없습니다.'
   }
 
+  # winget 실패 시: 필수 서비스가 원인일 수 있으므로 한 번 더 점검합니다.
+  $svcState = Ensure-TailscaleRequiredServices
+  if ($svcState -eq 'RebootRequired' -or $svcState -eq 'ManualRequired') { return $null }
+
   # 2) 자동 폴백: 공식 설치 파일(.exe) 다운로드 후 설치
   Write-WarnMsg '공식 설치 파일(.exe) 자동 폴백으로 전환합니다...'
   $tsPath = Install-TailscaleFromExe
   if ($tsPath) { return $tsPath }
+
+  # .exe 폴백도 실패 시: 필수 서비스를 마지막으로 한 번 더 점검합니다.
+  $svcState = Ensure-TailscaleRequiredServices
+  if ($svcState -eq 'RebootRequired' -or $svcState -eq 'ManualRequired') { return $null }
 
   Write-WarnMsg 'Tailscale 자동 설치를 완료하지 못했습니다. 아래 [Tailscale 다운로드 페이지 열기] 버튼으로 직접 설치한 뒤 이 스크립트를 다시 실행해 주세요.'
   return $null
