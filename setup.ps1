@@ -23,7 +23,7 @@ param(
 #
 #  이 스크립트 하나로 아래가 모두 자동으로 설정됩니다.
 #   1) 설치 폴더·보안 토큰 생성 (C:\pickle-bridge, 32자리 랜덤 hex 토큰)
-#   2) 브릿지 v2.1 엔진 & 2분 자동복구 워치독 배치
+#   2) 브릿지 v2.1 보안 강화 엔진 · 2분 자동복구 워치독 · 키 교체 도구(rotate-keys.ps1) 배치
 #   3) Windows 자동 시작 스케줄러 등록 & 실행
 #   4) Tailscale 로그인 & 원격 터널(Funnel) 연결 (버튼으로 로그인 안내/재확인 지원)
 #   5) 연결 테스트(/ping) 및 완료 - AI에게 보낼 연결 정보 생성
@@ -58,6 +58,14 @@ $script:IsWin = ($env:OS -eq 'Windows_NT') -or ([System.Environment]::OSVersion.
 try {
   if ($PSVersionTable.PSVersion.Major -lt 6) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  }
+} catch { }
+
+# PowerShell 7(.NET Core+)에서는 CryptographicOperations.FixedTimeEquals 를 쓰도록 작은 C# 헬퍼를 미리 컴파일합니다.
+# Windows PowerShell 5.1(.NET Framework 4.x)에는 이 API가 없어서 Test-SecureEqual 안의 비단축 XOR 루프를 씁니다.
+try {
+  if (($PSVersionTable.PSVersion.Major -ge 6) -and (-not ('PickleBridgeSecure' -as [type]))) {
+    Add-Type -TypeDefinition 'public static class PickleBridgeSecure { public static bool FixedEq(byte[] a, byte[] b) { if (a == null || b == null) return false; if (a.Length != b.Length) return false; return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b); } }' -ErrorAction Stop
   }
 } catch { }
 
@@ -256,13 +264,44 @@ function Get-PasscodeHash {
   return $m.Groups[1].Value.ToLowerInvariant()
 }
 
+function Get-Sha256Bytes {
+  param([string]$Text)
+  if ($null -eq $Text) { $Text = '' }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    return [byte[]]$sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))
+  } finally {
+    try { $sha.Dispose() } catch { }
+  }
+}
+
+function Test-SecureEqual {
+  # 상수시간 비밀값 비교: 양쪽을 SHA-256(고정 32바이트)으로 해시한 뒤 단축평가 없이 비교합니다.
+  # PowerShell 7 에서는 CryptographicOperations.FixedTimeEquals, PowerShell 5.1 에서는 비단축 XOR 루프.
+  param([string]$A, [string]$B)
+  $da = Get-Sha256Bytes ([string]$A)
+  $db = Get-Sha256Bytes ([string]$B)
+  try {
+    $t = 'PickleBridgeSecure' -as [type]
+    if (($null -ne $t) -and ($da.Length -eq $db.Length)) { return [bool]$t::FixedEq($da, $db) }
+  } catch { }
+  $diff = 0
+  for ($i = 0; $i -lt $da.Length; $i++) {
+    $yb = 0
+    if ($i -lt $db.Length) { $yb = $db[$i] }
+    $diff = $diff -bor ($da[$i] -bxor $yb)
+  }
+  if ($da.Length -ne $db.Length) { return $false }
+  return ($diff -eq 0)
+}
+
 function Test-Passcode {
   param([string]$Code, [string]$ExpectedHash)
   if ($null -eq $Code) { return $false }
   $clean = $Code.Trim()
   if ($clean.Length -eq 0) { return $false }
   if ([string]::IsNullOrEmpty($ExpectedHash)) { return $false }
-  return ((Get-Sha256Hex $clean) -eq $ExpectedHash.ToLowerInvariant())
+  return (Test-SecureEqual (Get-Sha256Hex $clean) $ExpectedHash.ToLowerInvariant())
 }
 
 function Read-PasscodeFromConsole {
@@ -289,7 +328,7 @@ function Test-IsAdmin {
 
 function Backup-Existing {
   param([string]$Dir)
-  $names = @('pc-bridge.ps1', 'watch-bridge.ps1', 'restart-bridge.ps1', 'diagnose-bridge.ps1', '브릿지-점검-복구.bat', 'token.txt', 'public-url.txt', 'AI-연결정보.txt')
+  $names = @('pc-bridge.ps1', 'watch-bridge.ps1', 'restart-bridge.ps1', 'diagnose-bridge.ps1', 'rotate-keys.ps1', '브릿지-점검-복구.bat', 'token.txt', 'render-key.txt', 'license.json', 'license-cache.json', 'device-id.txt', 'public-url.txt', 'AI-연결정보.txt')
   $existing = @()
   foreach ($n in $names) {
     if (Test-Path (Join-Path $Dir $n)) { $existing += $n }
@@ -1338,7 +1377,7 @@ function Invoke-PickleBridgeInstall {
   if (-not $Token -or $Token.Length -ne 32) { throw '보안 토큰 생성에 실패했습니다.' }
   [System.IO.File]::WriteAllText($TokenFile, $Token, $utf8nobom)
   $res.Token = $Token
-  Write-Ok ('새 보안 토큰 생성 완료 (32자리 hex): ' + $Token)
+  Write-Ok ('새 보안 토큰 생성 완료 (32자리 hex · ' + $Token.Substring(0, 4) + '•••••••• — 원문은 완료 화면·AI-연결정보.txt에만 표시)')
   Write-Info ('token.txt 에 저장했습니다: ' + $TokenFile)
   Write-Info '기존에 쓰던 토큰이 있었다면 이 새 토큰으로 교체됩니다.'
   Set-ProgressUi 20
@@ -1353,6 +1392,7 @@ function Invoke-PickleBridgeInstall {
   $watchdogPath = Join-Path $Root 'watch-bridge.ps1'
   $restartPath  = Join-Path $Root 'restart-bridge.ps1'
   $diagPath     = Join-Path $Root 'diagnose-bridge.ps1'
+  $rotatePath   = Join-Path $Root 'rotate-keys.ps1'
   $batPath      = Join-Path $Root '브릿지-점검-복구.bat'
 
   # 내부 핸들러 here-string 의 닫는 줄(@@HERE_STRING_END@@)을 원래의 '@ 로 되돌립니다.
@@ -1361,23 +1401,27 @@ function Invoke-PickleBridgeInstall {
   $watchdogText = $WatchdogTemplate.Replace('C:\pickle-bridge', $Root)
   $restartText  = $RestartTemplate.Replace('C:\pickle-bridge', $Root)
   $diagText     = $DiagnoseTemplate.Replace('C:\pickle-bridge', $Root)
+  $rotateText   = $RotateKeysTemplate.Replace('C:\pickle-bridge', $Root)
   $batText      = $BatTemplate.Replace('C:\pickle-bridge', $Root).Replace("`r`n", "`n").Replace("`n", "`r`n")
   if (-not $pcBridgeText.EndsWith("`n")) { $pcBridgeText += "`r`n" }
   if (-not $watchdogText.EndsWith("`n")) { $watchdogText += "`r`n" }
   if (-not $restartText.EndsWith("`n"))  { $restartText  += "`r`n" }
   if (-not $diagText.EndsWith("`n"))     { $diagText     += "`r`n" }
+  if (-not $rotateText.EndsWith("`n"))   { $rotateText   += "`r`n" }
   if (-not $batText.EndsWith("`r`n"))    { $batText      += "`r`n" }
 
   [System.IO.File]::WriteAllText($pcBridgePath, $pcBridgeText, $utf8bom)
   [System.IO.File]::WriteAllText($watchdogPath, $watchdogText, $utf8bom)
   [System.IO.File]::WriteAllText($restartPath, $restartText, $utf8bom)
   [System.IO.File]::WriteAllText($diagPath, $diagText, $utf8bom)
+  [System.IO.File]::WriteAllText($rotatePath, $rotateText, $utf8bom)
   [System.IO.File]::WriteAllText($batPath, $batText, $utf8nobom)
 
-  Write-Ok ('pc-bridge.ps1      (v2.1 + CORS, ' + $pcBridgeText.Length + '자)')
+  Write-Ok ('pc-bridge.ps1      (v2.1 보안 강화 + CORS, ' + $pcBridgeText.Length + '자)')
   Write-Ok ('watch-bridge.ps1   (2분 워치독, ' + $watchdogText.Length + '자)')
   Write-Ok ('restart-bridge.ps1 (무중단 재기동, ' + $restartText.Length + '자)')
   Write-Ok ('diagnose-bridge.ps1 (자가진단·복구 GUI, ' + $diagText.Length + '자)')
+  Write-Ok ('rotate-keys.ps1    (토큰·렌더키 교체 도구, ' + $rotateText.Length + '자)')
   Write-Ok ('브릿지-점검-복구.bat  (실행 런처)')
 
   $lnkPath = New-DesktopShortcut -BatPath $batPath -Dir $Root
@@ -2357,13 +2401,13 @@ function Build-InstallerUi {
 }
 
 # ============================================================================
-#  아래는 이 스크립트가 생성하는 3개 파일의 원본 템플릿입니다.
+#  아래는 이 스크립트가 생성하는 파일들의 원본 템플릿입니다.
 #  (직접 수정할 필요 없습니다. 설치할 때 C:\pickle-bridge\ 에 그대로 저장됩니다.)
 #  ※ pc-bridge 템플릿 안의 @@HERE_STRING_END@@ 줄은 설치 시 원래의 '@ 로 되돌려집니다.
 # ============================================================================
 $PcBridgeTemplate = @'
 param([int]$Port = 8787)
-# Pickle PC bridge v2.1 (CORS enabled for the phone monitor page monitor.html)
+# Pickle PC bridge v2.1 · security hardened (kit v1.0.6)
 #  - multi-threaded accept + runspace pool (32) so /ping and /lock never block
 #  - /exec is serialized by default via SemaphoreSlim(1,1) so concurrent callers
 #    (e.g. several AIs sharing this PC) queue cleanly instead of colliding on UI/Edge/KakaoTalk
@@ -2371,9 +2415,29 @@ param([int]$Port = 8787)
 #  - every response carries Access-Control-Allow-Origin: * and the matching preflight
 #    headers; OPTIONS is answered 204 No Content WITHOUT authentication so a browser
 #    page (monitor.html on GitHub Pages) can call GET /ping and GET /lock directly
+#  - security: constant-time secret checks, per-IP auth-failure lockout (5 fails -> 10 min,
+#    HTTP 429 + Retry-After), gentle per-IP rate limit, secret-safe logging, minimal error
+#    bodies, security headers (nosniff / no-store / no-referrer)
+#  - optional license gate: when C:\pickle-bridge\license.json has license_url + license_key,
+#    the key is verified against the private license backend and cached with a grace period.
+#    No license.json = owner/local mode = no gate (default).
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
+
+try {
+  if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  }
+} catch { }
+
+# PowerShell 7(.NET Core+): tiny C# shim so Test-SecureEqual can call CryptographicOperations.FixedTimeEquals.
+# Windows PowerShell 5.1 (.NET Framework 4.x) has no such API and uses the non-short-circuit XOR loop instead.
+try {
+  if (($PSVersionTable.PSVersion.Major -ge 6) -and (-not ('PickleBridgeSecure' -as [type]))) {
+    Add-Type -TypeDefinition 'public static class PickleBridgeSecure { public static bool FixedEq(byte[] a, byte[] b) { if (a == null || b == null) return false; if (a.Length != b.Length) return false; return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b); } }' -ErrorAction Stop
+  }
+} catch { }
 
 $Root       = "C:\pickle-bridge"
 $LogFile    = Join-Path $Root "bridge.log"
@@ -2385,24 +2449,136 @@ $BridgeVersion = "2.1"
 $ExecLock   = New-Object System.Threading.SemaphoreSlim(1, 1)
 $LockState  = [hashtable]::Synchronized(@{ busy = $false; owner = ""; since = ""; cmd = "" })
 
+# ---- security / license shared state (thread-safe across the runspace pool) ---
+$SecLock  = New-Object System.Threading.SemaphoreSlim(1, 1)
+$SecState = [hashtable]::Synchronized(@{ ips = @{}; reqs = 0 })
+$LicState = [hashtable]::Synchronized(@{
+  checking = $false
+  status = ""
+  plan = ""
+  expiresAt = ""
+  lastOkTicks = [long]0
+  lastAttemptTicks = [long]0
+  nextCheckTicks = [long]0
+  anchorTicks = [long][DateTime]::UtcNow.Ticks
+})
+
+# optional render key (only used by /render-* routes when present; never logged)
+$RenderKey = ""
+try {
+  $rkPath = Join-Path $Root "render-key.txt"
+  if (Test-Path $rkPath) { $RenderKey = ([string](Get-Content $rkPath -Raw)).Trim() }
+} catch { }
+
+# optional license config: license.json { "license_url": "https://...", "license_key": "...", "grace_hours": 48, "check_interval_minutes": 60 }
+# Missing / empty license_url  -> owner/local mode (no gate).
+$LicenseCfg = @{ Enabled = $false; Valid = $false; Url = ""; Key = ""; KeyId = ""; IntervalSec = 21600; GraceSec = 172800 }
+$LicensePaths = @{ Cache = (Join-Path $Root "license-cache.json"); DeviceId = "" }
+try {
+  $licFile = Join-Path $Root "license.json"
+  if (Test-Path $licFile) {
+    $lj = $null
+    try { $lj = ([System.IO.File]::ReadAllText($licFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json } catch { $lj = $null }
+    if ($null -ne $lj) {
+      $lUrl = ""
+      $lKey = ""
+      try {
+        if ($lj.PSObject.Properties["license_url"]) { $lUrl = ([string]$lj.license_url).Trim() }
+        if ($lj.PSObject.Properties["license_key"]) { $lKey = ([string]$lj.license_key).Trim() }
+      } catch { }
+      if ($lUrl) {
+        $intervalMin = 60
+        $graceHours = 48
+        try {
+          if ($lj.PSObject.Properties["check_interval_minutes"]) { $v = [int]$lj.check_interval_minutes; if ($v -ge 5) { $intervalMin = [Math]::Min($v, 1440) } }
+        } catch { }
+        try {
+          if ($lj.PSObject.Properties["grace_hours"]) { $v = [int]$lj.grace_hours; if ($v -ge 1) { $graceHours = [Math]::Min($v, 168) } }
+        } catch { }
+        $keyId = ""
+        try {
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          try { $hb = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($lKey)) } finally { try { $sha.Dispose() } catch { } }
+          $keyId = (([System.BitConverter]::ToString($hb) -replace "-", "").ToLowerInvariant())
+          if ($keyId.Length -gt 12) { $keyId = $keyId.Substring(0, 12) }
+        } catch { $keyId = "" }
+        $valid = ($lUrl -match "^https://") -and ($lKey.Length -ge 8)
+        $LicenseCfg = @{ Enabled = $true; Valid = $valid; Url = $lUrl; Key = $lKey; KeyId = $keyId; IntervalSec = ($intervalMin * 60); GraceSec = ($graceHours * 3600) }
+        # stable anonymous device id for max_devices checks (random, not hardware fingerprint)
+        $devFile = Join-Path $Root "device-id.txt"
+        $dev = ""
+        try { if (Test-Path $devFile) { $dev = ([string](Get-Content $devFile -Raw)).Trim() } } catch { }
+        if ($dev.Length -lt 8) {
+          try {
+            $b = New-Object byte[] 16
+            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+            try { $rng.GetBytes($b) } finally { try { $rng.Dispose() } catch { } }
+            $dev = -join ($b | ForEach-Object { $_.ToString("x2") })
+            [System.IO.File]::WriteAllText($devFile, $dev, (New-Object System.Text.UTF8Encoding($false)))
+          } catch { }
+        }
+        $LicensePaths.DeviceId = $dev
+        # load advisory cache only when it belongs to this license key
+        try {
+          if (Test-Path $LicensePaths.Cache) {
+            $cj = ([System.IO.File]::ReadAllText($LicensePaths.Cache, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+            if ($null -ne $cj -and $cj.PSObject.Properties["key_id"] -and ([string]$cj.key_id) -eq $keyId) {
+              if ($cj.PSObject.Properties["status"]) { $LicState.status = ([string]$cj.status).ToLowerInvariant().Trim() }
+              if ($cj.PSObject.Properties["plan"]) { $LicState.plan = [string]$cj.plan }
+              if ($cj.PSObject.Properties["expires_at"]) { $LicState.expiresAt = [string]$cj.expires_at }
+              if ($cj.PSObject.Properties["last_verified_at"]) {
+                try { $LicState.lastOkTicks = [long]([DateTimeOffset]::Parse(([string]$cj.last_verified_at)).UtcDateTime.Ticks) } catch { }
+              }
+            }
+          }
+        } catch { }
+      }
+    }
+  }
+} catch { }
+
 function Write-Log([string]$m) {
   try { Add-Content -Path $LogFile -Value ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "  [server] " + $m) -Encoding UTF8 } catch { }
 }
 
 $handler = @'
-param($ctx, $Token, $DefTimeout, $MaxTimeout, $LogFile, $ExecLock, $LockState, $BridgeVersion)
+param($ctx, $Token, $DefTimeout, $MaxTimeout, $LogFile, $ExecLock, $LockState, $BridgeVersion, $RenderKey, $LicenseCfg, $LicState, $SecState, $SecLock, $LicensePaths)
+
+$TicksPerSec       = [long]10000000
+$AuthFailWindowSec = 300
+$AuthFailMax       = 5
+$LockoutSec        = 600
+$RateGeneralPerMin = 60
+$RateUnauthPerMin  = 30
+$RateWindowSec     = 60
 
 function Add-Cors($res) {
   try {
     $res.Headers["Access-Control-Allow-Origin"] = "*"
-    $res.Headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+    $res.Headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Render-Key"
     $res.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    $res.Headers["Access-Control-Max-Age"] = "600"
+    $res.Headers["Access-Control-Expose-Headers"] = "Retry-After"
   } catch { }
 }
 
-function Send-Json($res, [int]$code, $obj) {
+function Add-SecurityHeaders($res) {
+  try {
+    $res.Headers["X-Content-Type-Options"] = "nosniff"
+    $res.Headers["Cache-Control"] = "no-store"
+    $res.Headers["Referrer-Policy"] = "no-referrer"
+  } catch { }
+}
+
+function Send-Json($res, [int]$code, $obj, $extraHeaders = $null) {
   try {
     Add-Cors $res
+    Add-SecurityHeaders $res
+    if ($null -ne $extraHeaders) {
+      foreach ($hk in @($extraHeaders.Keys)) {
+        try { $res.Headers[[string]$hk] = [string]$extraHeaders[$hk] } catch { }
+      }
+    }
     $json = $obj | ConvertTo-Json -Depth 6 -Compress
     $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
     $res.StatusCode = $code
@@ -2412,8 +2588,163 @@ function Send-Json($res, [int]$code, $obj) {
   } catch { } finally { try { $res.OutputStream.Close() } catch { } }
 }
 
+function Get-Sha256Bytes([string]$Text) {
+  if ($null -eq $Text) { $Text = "" }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { return [byte[]]$sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text)) }
+  finally { try { $sha.Dispose() } catch { } }
+}
+
+function Test-SecureEqual([string]$A, [string]$B) {
+  # Constant-time secret compare: SHA-256 both sides to a fixed 32 bytes, then compare
+  # without short-circuiting. Uses CryptographicOperations.FixedTimeEquals on PowerShell 7
+  # (PickleBridgeSecure shim compiled at startup); falls back to an XOR loop on PS 5.1.
+  $da = Get-Sha256Bytes ([string]$A)
+  $db = Get-Sha256Bytes ([string]$B)
+  try {
+    $t = "PickleBridgeSecure" -as [type]
+    if ($null -ne $t -and $da.Length -eq $db.Length) { return [bool]$t::FixedEq($da, $db) }
+  } catch { }
+  $diff = 0
+  for ($i = 0; $i -lt $da.Length; $i++) {
+    $yb = 0
+    if ($i -lt $db.Length) { $yb = $db[$i] }
+    $diff = $diff -bor ($da[$i] -bxor $yb)
+  }
+  if ($da.Length -ne $db.Length) { return $false }
+  return ($diff -eq 0)
+}
+
+function Mask-Secrets([string]$text) {
+  if ($null -eq $text) { return "" }
+  $t = [string]$text
+  try {
+    if (-not [string]::IsNullOrEmpty($Token)) { $t = $t.Replace([string]$Token, "***") }
+    if (-not [string]::IsNullOrEmpty([string]$RenderKey)) { $t = $t.Replace([string]$RenderKey, "***") }
+    if ($null -ne $LicenseCfg -and [bool]$LicenseCfg.Enabled -and -not [string]::IsNullOrEmpty([string]$LicenseCfg.Key)) { $t = $t.Replace([string]$LicenseCfg.Key, "***") }
+  } catch { }
+  try { $t = [regex]::Replace($t, "(?i)(Bearer\s+)[A-Za-z0-9\-\._~\+/]+=*", '$1***') } catch { }
+  try { $t = [regex]::Replace($t, "(?i)(X-Render-Key\s*[:=]\s*)\S+", '$1***') } catch { }
+  try { $t = [regex]::Replace($t, "(?i)(""?[A-Za-z_]*(?:license_key|token|render_key|passcode|password)""?\s*[:=]\s*""?)[^""\s,}]+", '$1***') } catch { }
+  return $t
+}
+
+function Get-ClientIp($req) {
+  $remote = ""
+  try { $remote = [string]$req.RemoteEndPoint.Address } catch { $remote = "" }
+  $isLocal = $false
+  try {
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($remote, [ref]$ip)) {
+      if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+      if ([System.Net.IPAddress]::IsLoopback($ip)) { $isLocal = $true }
+      $bytes = $ip.GetAddressBytes()
+      # Tailscale CGNAT 100.64.0.0/10 and IPv6 fd7a:115c:a1e0::/48
+      if ($bytes.Length -eq 4 -and $bytes[0] -eq 100 -and $bytes[1] -ge 64 -and $bytes[1] -le 127) { $isLocal = $true }
+      if ($bytes.Length -eq 16 -and $bytes[0] -eq 253 -and $bytes[1] -eq 122 -and $bytes[2] -eq 17 -and $bytes[3] -eq 92) { $isLocal = $true }
+      $remote = $ip.ToString()
+    }
+  } catch { }
+  if ($isLocal) {
+    $xff = ""
+    try { $xff = [string]$req.Headers["X-Forwarded-For"] } catch { $xff = "" }
+    if (-not [string]::IsNullOrWhiteSpace($xff)) {
+      $first = ""
+      try { $xffParts = $xff -split ","; $first = ([string]$xffParts[0]).Trim() } catch { $first = "" }
+      $parsed = $null
+      if ([System.Net.IPAddress]::TryParse($first, [ref]$parsed)) {
+        if ($parsed.IsIPv4MappedToIPv6) { $parsed = $parsed.MapToIPv4() }
+        return $parsed.ToString()
+      }
+    }
+  }
+  if ([string]::IsNullOrEmpty($remote)) { return "unknown" }
+  return $remote
+}
+
+function Get-IpEntry($state, [string]$ip) {
+  # caller must hold $SecLock
+  $ips = $state.ips
+  if ($null -eq $ips) { $ips = @{}; $state.ips = $ips }
+  $e = $ips[$ip]
+  if ($null -eq $e) {
+    $e = @{
+      fails = 0
+      failFirst = [long]0
+      lockedUntil = [long]0
+      gen = (New-Object System.Collections.ArrayList)
+      unauth = (New-Object System.Collections.ArrayList)
+      lastSeen = [long]0
+    }
+    $ips[$ip] = $e
+  }
+  return $e
+}
+
+function Remove-OldListItems($list, [long]$cutoffTicks) {
+  if ($null -eq $list) { return }
+  $remove = 0
+  $count = $list.Count
+  while ($remove -lt $count -and [long]$list[$remove] -le $cutoffTicks) { $remove++ }
+  for ($k = 0; $k -lt $remove; $k++) { try { $list.RemoveAt(0) } catch { } }
+}
+
+function Invoke-LicenseVerify($cfg, $paths, [string]$bridgeVer) {
+  $out = @{ Ok = $false; Status = ""; Plan = ""; ExpiresAt = ""; Error = "" }
+  try {
+    $payload = @{
+      action = "verify"
+      license_key = [string]$cfg.Key
+      device_id = [string]$paths.DeviceId
+      device_name = [string]$env:COMPUTERNAME
+      bridge_version = [string]$bridgeVer
+    } | ConvertTo-Json -Depth 4 -Compress
+    $headers = @{ "Cache-Control" = "no-cache"; "Pragma" = "no-cache" }
+    $resp = Invoke-RestMethod -Uri ([string]$cfg.Url) -Method Post -ContentType "application/json; charset=utf-8" -Headers $headers -Body $payload -TimeoutSec 6 -UseBasicParsing -ErrorAction Stop
+    $st = ""
+    if ($null -ne $resp) {
+      try { if ($resp.PSObject.Properties["status"]) { $st = ([string]$resp.status).ToLowerInvariant().Trim() } } catch { $st = "" }
+    }
+    if ($st -eq "active" -or $st -eq "expired" -or $st -eq "suspended") {
+      $out.Ok = $true
+      $out.Status = $st
+      try { if ($resp.PSObject.Properties["plan"]) { $out.Plan = [string]$resp.plan } } catch { }
+      try { if ($resp.PSObject.Properties["expires_at"]) { $out.ExpiresAt = [string]$resp.expires_at } } catch { }
+    } else {
+      $out.Error = "invalid_response"
+    }
+  } catch {
+    $out.Error = [string]$_.Exception.Message
+  }
+  return $out
+}
+
+function Save-LicenseCache($cfg, $paths, [string]$status, [string]$plan, [string]$expiresAt, [long]$verifiedTicks) {
+  $dst = [string]$paths.Cache
+  if ([string]::IsNullOrEmpty($dst)) { return }
+  try {
+    $obj = @{
+      key_id = [string]$cfg.KeyId
+      status = $status
+      plan = $plan
+      expires_at = $expiresAt
+      last_verified_at = ([DateTime]::new($verifiedTicks, [System.DateTimeKind]::Utc)).ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+    $json = $obj | ConvertTo-Json -Depth 4
+    $tmp = $dst + ".tmp-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    try {
+      if (Test-Path $dst) {
+        try { [System.IO.File]::Replace($tmp, $dst, $null) } catch { [System.IO.File]::Copy($tmp, $dst, $true); try { [System.IO.File]::Delete($tmp) } catch { } }
+      } else {
+        [System.IO.File]::Move($tmp, $dst)
+      }
+    } catch { try { [System.IO.File]::Delete($tmp) } catch { } }
+  } catch { }
+}
+
 function Log-Exec([string]$m) {
-  try { Add-Content -Path $LogFile -Value ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "  [exec] " + $m) -Encoding UTF8 } catch { }
+  try { Add-Content -Path $LogFile -Value ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "  [exec] " + (Mask-Secrets ([string]$m))) -Encoding UTF8 } catch { }
 }
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2426,16 +2757,238 @@ try {
   if ($req.HttpMethod -eq "OPTIONS") {
     try {
       Add-Cors $res
+      Add-SecurityHeaders $res
       $res.StatusCode = 204
       $res.OutputStream.Close()
     } catch { }
     return
   }
 
-  if ($req.Headers["Authorization"] -ne ("Bearer " + $Token)) { Send-Json $res 401 @{ok=$false;error="unauthorized"}; return }
+  $clientIp = Get-ClientIp $req
+  $nowTicks = [DateTime]::UtcNow.Ticks
 
+  # ---- 1) per-IP lockout + gentle per-IP rate limit ---------------------------
+  $gate = $null
+  [void]$SecLock.Wait()
+  try {
+    $entry = Get-IpEntry $SecState $clientIp
+    $entry.lastSeen = $nowTicks
+    if ([long]$entry.lockedUntil -gt 0 -and $nowTicks -ge [long]$entry.lockedUntil) {
+      $entry.lockedUntil = [long]0
+      $entry.fails = 0
+      $entry.failFirst = [long]0
+    }
+    if ([long]$entry.lockedUntil -gt $nowTicks) {
+      $retry = [int][Math]::Ceiling(([long]$entry.lockedUntil - $nowTicks) / 10000000.0)
+      if ($retry -lt 1) { $retry = 1 }
+      $gate = @{ Action = "locked"; RetryAfter = $retry }
+    } else {
+      Remove-OldListItems $entry.gen ($nowTicks - ($RateWindowSec * $TicksPerSec))
+      if ($entry.gen.Count -ge $RateGeneralPerMin) {
+        $oldest = [long]$entry.gen[0]
+        $retry = [int][Math]::Ceiling((($oldest + ($RateWindowSec * $TicksPerSec)) - $nowTicks) / 10000000.0)
+        if ($retry -lt 1) { $retry = 1 }
+        $gate = @{ Action = "rate"; RetryAfter = $retry }
+      } else {
+        [void]$entry.gen.Add($nowTicks)
+        $gate = @{ Action = "ok" }
+      }
+    }
+    $SecState.reqs = [int]$SecState.reqs + 1
+    if (($SecState.reqs % 200) -eq 0 -and $SecState.ips.Count -gt 64) {
+      $staleKeys = @()
+      $staleAge = ($LockoutSec + $RateWindowSec) * $TicksPerSec
+      foreach ($k in @($SecState.ips.Keys)) {
+        $x = $SecState.ips[$k]
+        if ($null -ne $x -and ($nowTicks - [long]$x.lastSeen) -gt $staleAge) { $staleKeys += $k }
+      }
+      foreach ($k in $staleKeys) { try { [void]$SecState.ips.Remove($k) } catch { } }
+    }
+  } finally { try { [void]$SecLock.Release() } catch { } }
+
+  if ($gate.Action -eq "locked") {
+    Send-Json $res 429 @{ok=$false;error="too_many_attempts"} @{ "Retry-After" = [string]$gate.RetryAfter }
+    return
+  }
+  if ($gate.Action -eq "rate") {
+    Send-Json $res 429 @{ok=$false;error="rate_limited"} @{ "Retry-After" = [string]$gate.RetryAfter }
+    return
+  }
+
+  # ---- 2) authentication (constant-time secret comparison) --------------------
+  $authHeader = ""
+  try { $authHeader = [string]$req.Headers["Authorization"] } catch { $authHeader = "" }
+  $bearer = ""
+  try {
+    $am = [regex]::Match($authHeader, '^\s*Bearer\s+(\S+)\s*$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($am.Success) { $bearer = $am.Groups[1].Value }
+  } catch { }
+  $renderHdr = ""
+  try { $renderHdr = [string]$req.Headers["X-Render-Key"] } catch { $renderHdr = "" }
+  $isRenderPath = ($path -like "/render-*")
+  $authed = $false
+  if (-not [string]::IsNullOrEmpty($Token) -and -not [string]::IsNullOrEmpty($bearer)) {
+    if (Test-SecureEqual $bearer $Token) { $authed = $true }
+  }
+  if (-not $authed -and $isRenderPath -and -not [string]::IsNullOrEmpty([string]$RenderKey) -and -not [string]::IsNullOrEmpty($renderHdr)) {
+    if (Test-SecureEqual $renderHdr ([string]$RenderKey)) { $authed = $true }
+  }
+
+  if (-not $authed) {
+    $deny = $null
+    [void]$SecLock.Wait()
+    try {
+      $entry = Get-IpEntry $SecState $clientIp
+      Remove-OldListItems $entry.unauth ($nowTicks - ($RateWindowSec * $TicksPerSec))
+      [void]$entry.unauth.Add($nowTicks)
+      if (($nowTicks - [long]$entry.failFirst) -gt ($AuthFailWindowSec * $TicksPerSec)) {
+        $entry.fails = 0
+        $entry.failFirst = $nowTicks
+      }
+      if ([int]$entry.fails -le 0) { $entry.failFirst = $nowTicks }
+      $entry.fails = [int]$entry.fails + 1
+      if ([int]$entry.fails -ge $AuthFailMax) {
+        $entry.lockedUntil = $nowTicks + ($LockoutSec * $TicksPerSec)
+        $deny = @{ Kind = "locked"; RetryAfter = $LockoutSec }
+      } elseif ($entry.unauth.Count -ge $RateUnauthPerMin) {
+        $oldest = [long]$entry.unauth[0]
+        $retry = [int][Math]::Ceiling((($oldest + ($RateWindowSec * $TicksPerSec)) - $nowTicks) / 10000000.0)
+        if ($retry -lt 1) { $retry = 1 }
+        $deny = @{ Kind = "rate"; RetryAfter = $retry }
+      } else {
+        $deny = @{ Kind = "deny" }
+      }
+    } finally { try { [void]$SecLock.Release() } catch { } }
+    if ($deny.Kind -eq "locked") {
+      Send-Json $res 429 @{ok=$false;error="too_many_attempts"} @{ "Retry-After" = [string]$deny.RetryAfter }
+      return
+    }
+    if ($deny.Kind -eq "rate") {
+      Send-Json $res 429 @{ok=$false;error="rate_limited"} @{ "Retry-After" = [string]$deny.RetryAfter }
+      return
+    }
+    Send-Json $res 401 @{ok=$false;error="unauthorized"}
+    return
+  }
+
+  # successful auth clears this IP's consecutive failure counter
+  [void]$SecLock.Wait()
+  try {
+    $entry = Get-IpEntry $SecState $clientIp
+    if ([int]$entry.fails -ne 0 -or [long]$entry.failFirst -ne 0) {
+      $entry.fails = 0
+      $entry.failFirst = [long]0
+    }
+    if ($entry.unauth.Count -gt 0) { $entry.unauth.Clear() }
+  } finally { try { [void]$SecLock.Release() } catch { } }
+
+  # ---- 3) optional license gate (no license.json = owner/local mode) -----------
+  $licAllowed = $true
+  $licError = ""
+  $licStatus = "local"
+  $licPlan = ""
+  $licExpires = ""
+  if ($null -ne $LicenseCfg -and [bool]$LicenseCfg.Enabled) {
+    if (-not [bool]$LicenseCfg.Valid) {
+      $licAllowed = $false
+      $licError = "license_invalid_config"
+      $licStatus = "unverified"
+    } else {
+      $needCheck = $false
+      [void]$SecLock.Wait()
+      try {
+        if (-not [bool]$LicState.checking) {
+          if ($nowTicks -ge [long]$LicState.nextCheckTicks) {
+            $LicState.checking = $true
+            $needCheck = $true
+          }
+        }
+      } finally { try { [void]$SecLock.Release() } catch { } }
+
+      if ($needCheck) {
+        $vr = $null
+        try { $vr = Invoke-LicenseVerify $LicenseCfg $LicensePaths $BridgeVersion } catch { $vr = @{ Ok = $false; Status = ""; Plan = ""; ExpiresAt = ""; Error = "exception" } }
+        $afterTicks = [DateTime]::UtcNow.Ticks
+        [void]$SecLock.Wait()
+        try {
+          $LicState.lastAttemptTicks = $afterTicks
+          $LicState.checking = $false
+          if ([bool]$vr.Ok) {
+            $LicState.status = [string]$vr.Status
+            $LicState.plan = [string]$vr.Plan
+            $LicState.expiresAt = [string]$vr.ExpiresAt
+            $LicState.lastOkTicks = $afterTicks
+            $LicState.nextCheckTicks = $afterTicks + ([long]$LicenseCfg.IntervalSec * $TicksPerSec)
+          } else {
+            $LicState.nextCheckTicks = $afterTicks + (300 * $TicksPerSec)
+          }
+        } finally { try { [void]$SecLock.Release() } catch { } }
+        if ([bool]$vr.Ok) {
+          Save-LicenseCache $LicenseCfg $LicensePaths ([string]$vr.Status) ([string]$vr.Plan) ([string]$vr.ExpiresAt) $afterTicks
+          Log-Exec ("license: verified status=" + [string]$vr.Status + " plan=" + [string]$vr.Plan + " expires=" + [string]$vr.ExpiresAt)
+        } else {
+          Log-Exec ("license: verify failed (" + (Mask-Secrets ([string]$vr.Error)) + ")")
+        }
+      }
+
+      $ls = @{ status = ""; plan = ""; expiresAt = ""; lastOkTicks = [long]0; anchorTicks = [long]0 }
+      [void]$SecLock.Wait()
+      try {
+        $ls.status = [string]$LicState.status
+        $ls.plan = [string]$LicState.plan
+        $ls.expiresAt = [string]$LicState.expiresAt
+        $ls.lastOkTicks = [long]$LicState.lastOkTicks
+        $ls.anchorTicks = [long]$LicState.anchorTicks
+      } finally { try { [void]$SecLock.Release() } catch { } }
+      $licPlan = $ls.plan
+      $licExpires = $ls.expiresAt
+      $graceTicks = [long]$LicenseCfg.GraceSec * $TicksPerSec
+      $baseTicks = [long]$ls.lastOkTicks
+      if ($baseTicks -le 0) { $baseTicks = [long]$ls.anchorTicks }
+      $age = $nowTicks - $baseTicks
+      $withinGrace = ($age -le $graceTicks -and $age -ge (-300 * $TicksPerSec))
+      if ($ls.status -eq "suspended") {
+        $licAllowed = $false
+        $licError = "license_suspended"
+        $licStatus = "suspended"
+      } elseif ($ls.status -eq "expired") {
+        $licAllowed = $false
+        $licError = "license_expired"
+        $licStatus = "expired"
+      } elseif ($ls.status -eq "active") {
+        if ($withinGrace) { $licAllowed = $true; $licStatus = "active" }
+        else { $licAllowed = $false; $licError = "license_unverified"; $licStatus = "unverified" }
+      } else {
+        if ($withinGrace) { $licAllowed = $true; $licStatus = "unverified" }
+        else { $licAllowed = $false; $licError = "license_unverified"; $licStatus = "unverified" }
+      }
+    }
+  }
+
+  # ---- 4) routes --------------------------------------------------------------
   if ($req.HttpMethod -eq "GET" -and $path -eq "/ping") {
-    Send-Json $res 200 @{ok=$true;version=$BridgeVersion;host=$env:COMPUTERNAME;user=$env:USERNAME;os=[System.Environment]::OSVersion.VersionString;time=(Get-Date).ToString("s");busy=$LockState.busy;owner=$LockState.owner}
+    $ping = @{
+      ok = $true
+      version = $BridgeVersion
+      host = $env:COMPUTERNAME
+      user = $env:USERNAME
+      os = [System.Environment]::OSVersion.VersionString
+      time = (Get-Date).ToString("s")
+      busy = $LockState.busy
+      owner = $LockState.owner
+      license_status = $licStatus
+    }
+    if ($null -ne $LicenseCfg -and [bool]$LicenseCfg.Enabled) {
+      $ping.license_ok = [bool]$licAllowed
+      if ($licPlan) { $ping.license_plan = $licPlan }
+      if ($licExpires) { $ping.license_expires_at = $licExpires }
+    }
+    Send-Json $res 200 $ping
+    return
+  }
+
+  if (-not $licAllowed) {
+    Send-Json $res 403 @{ok=$false;error=$licError}
     return
   }
 
@@ -2484,7 +3037,7 @@ try {
         $LockState.busy  = $true
         $LockState.owner = $owner
         $LockState.since = (Get-Date).ToString("s")
-        $LockState.cmd   = $cmd.Substring(0, [Math]::Min(80, $cmd.Length))
+        $LockState.cmd   = Mask-Secrets ($cmd.Substring(0, [Math]::Min(80, $cmd.Length)))
       }
 
       $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -2531,7 +3084,8 @@ try {
 
   Send-Json $res 404 @{ok=$false;error="not found"}
 } catch {
-  try { Send-Json $res 500 @{ok=$false;error=([string]$_.Exception.Message)} } catch { }
+  try { Log-Exec ("ERROR " + (Mask-Secrets ([string]$_.Exception.Message))) } catch { }
+  try { Send-Json $res 500 @{ok=$false;error="internal_error"} } catch { }
 }
 @@HERE_STRING_END@@
 
@@ -2539,7 +3093,7 @@ $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:$Port/")
 $listener.IgnoreWriteExceptions = $true
 $listener.Start()
-Write-Log ("start v2.1 pid=" + $PID + " port=" + $Port + " pool=" + $PoolSize + " defTimeout=" + $DefTimeout)
+Write-Log ("start v2.1 hardened pid=" + $PID + " port=" + $Port + " pool=" + $PoolSize + " defTimeout=" + $DefTimeout + " license=" + ([bool]$LicenseCfg.Enabled))
 
 $pool = [runspacefactory]::CreateRunspacePool(1, $PoolSize)
 $pool.Open()
@@ -2557,7 +3111,7 @@ while ($listener.IsListening) {
   try {
     $ps = [powershell]::Create()
     $ps.RunspacePool = $pool
-    [void]$ps.AddScript($handler).AddArgument($ctx).AddArgument($Token).AddArgument($DefTimeout).AddArgument($MaxTimeout).AddArgument($LogFile).AddArgument($ExecLock).AddArgument($LockState).AddArgument($BridgeVersion)
+    [void]$ps.AddScript($handler).AddArgument($ctx).AddArgument($Token).AddArgument($DefTimeout).AddArgument($MaxTimeout).AddArgument($LogFile).AddArgument($ExecLock).AddArgument($LockState).AddArgument($BridgeVersion).AddArgument($RenderKey).AddArgument($LicenseCfg).AddArgument($LicState).AddArgument($SecState).AddArgument($SecLock).AddArgument($LicensePaths)
     $h = $ps.BeginInvoke()
     [void]$running.Add([pscustomobject]@{ PS = $ps; Handle = $h })
   } catch {
@@ -3624,6 +4178,167 @@ if ($Headless) {
 } else {
   Show-DiagnoseWindow
 }
+'@
+
+$RotateKeysTemplate = @'
+param(
+  [ValidateSet('token','render','all')]
+  [string]$Target = 'token',
+  [string]$Root = 'C:\pickle-bridge',
+  [switch]$NoAcl
+)
+
+# ============================================================================
+#  BuilderStudioLab · Pickle PC Bridge — 키 교체 도구 (rotate-keys.ps1)
+#
+#  용도
+#   - token.txt (브릿지 Bearer 토큰) 또는 render-key.txt (렌더 전용 키)를
+#     CSPRNG(RandomNumberGenerator)로 새로 발급하고 원자적으로 교체합니다.
+#   - 화면·로그에는 마스킹된 미리보기(앞 4자 + 길이)만 출력합니다. 원문은 절대 출력·기록하지 않습니다.
+#   - 토큰을 바꾸면 같은 폴더의 AI-연결정보.txt 안의 예전 토큰도 새 토큰으로 바뀝니다.
+#
+#  사용 예
+#   powershell -NoProfile -ExecutionPolicy Bypass -File C:\pickle-bridge\rotate-keys.ps1 -Target token
+#   powershell -NoProfile -ExecutionPolicy Bypass -File C:\pickle-bridge\rotate-keys.ps1 -Target render
+#   powershell -NoProfile -ExecutionPolicy Bypass -File C:\pickle-bridge\rotate-keys.ps1 -Target all
+#   (교체 후 브릿지를 재시작해야 새 키가 적용됩니다: C:\pickle-bridge\restart-bridge.ps1 또는 PicklePCBridge 작업 재시작)
+#
+#  Windows PowerShell 5.1 / PowerShell 7 모두 동작합니다.
+# ============================================================================
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
+if ([string]::IsNullOrWhiteSpace($Root)) { $Root = 'C:\pickle-bridge' }
+$Root = $Root.TrimEnd('\', '/')
+$utf8nobom = New-Object System.Text.UTF8Encoding($false)
+$utf8bom   = New-Object System.Text.UTF8Encoding($true)
+
+function New-RandomHex {
+  param([int]$Bytes = 16)
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $buf = New-Object byte[] $Bytes
+    $rng.GetBytes($buf)
+    return (-join ($buf | ForEach-Object { $_.ToString('x2') }))
+  } finally {
+    try { $rng.Dispose() } catch { }
+  }
+}
+
+function Get-MaskedPreview {
+  param([string]$Secret)
+  if ([string]::IsNullOrEmpty($Secret)) { return '(empty)' }
+  $n = $Secret.Length
+  $show = 4
+  if ($n -le $show) { $show = 1 }
+  $dots = $n - $show
+  if ($dots -lt 0) { $dots = 0 }
+  if ($dots -gt 12) { $dots = 12 }
+  return ($Secret.Substring(0, $show) + ('*' * $dots) + ' (len=' + $n + ')')
+}
+
+function Set-OwnerOnlyAcl {
+  param([string]$Path)
+  if ($NoAcl) { return $false }
+  try {
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $sid = $id.User.Value
+    $null = & icacls.exe $Path /inheritance:r /grant:r ('*' + $sid + ':(F)') 2>&1
+    return ($LASTEXITCODE -eq 0)
+  } catch { return $false }
+}
+
+function Write-SecretFile {
+  param([string]$Path, [string]$Value)
+  $dir = Split-Path -Parent $Path
+  if ($dir -and (-not (Test-Path $dir))) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  $tmp = $Path + '.tmp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+  [System.IO.File]::WriteAllText($tmp, $Value, $utf8nobom)
+  $aclOk = Set-OwnerOnlyAcl $tmp
+  try {
+    if (Test-Path $Path) {
+      try { [System.IO.File]::Replace($tmp, $Path, $null) }
+      catch { Copy-Item -Path $tmp -Destination $Path -Force; try { Remove-Item -Path $tmp -Force } catch { } }
+    } else {
+      Move-Item -Path $tmp -Destination $Path -Force
+    }
+  } catch {
+    try { Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue } catch { }
+    throw
+  }
+  $aclOk2 = Set-OwnerOnlyAcl $Path
+  return ($aclOk -or $aclOk2)
+}
+
+function Rotate-OneFile {
+  param([string]$Path, [string]$Label, [int]$Bytes = 16)
+  $old = ''
+  if (Test-Path $Path) { try { $old = ([string](Get-Content -Path $Path -Raw)).Trim() } catch { $old = '' } }
+  $new = New-RandomHex -Bytes $Bytes
+  $acl = $false
+  try { $acl = Write-SecretFile -Path $Path -Value $new } catch { $acl = $false }
+  return @{ Old = $old; New = $new; Path = $Path; Label = $Label; Acl = $acl }
+}
+
+function Write-RotateResult {
+  param($Result)
+  Write-Output ('[OK] ' + [string]$Result.Label + ' rotated · ' + (Get-MaskedPreview ([string]$Result.New)) + ' · owner-only ACL=' + [bool]$Result.Acl)
+}
+
+$rootExists = Test-Path $Root
+if (-not $rootExists) {
+  Write-Output ('[ERROR] 설치 폴더가 없습니다: ' + $Root)
+  exit 1
+}
+
+if ($Target -eq 'token' -or $Target -eq 'all') {
+  $tokenPath = Join-Path $Root 'token.txt'
+  $r = Rotate-OneFile -Path $tokenPath -Label 'token.txt'
+  Write-RotateResult $r
+  # AI-연결정보.txt 안의 예전 토큰을 새 토큰으로 바꿉니다 (원문은 출력하지 않음)
+  $infoPath = Join-Path $Root 'AI-연결정보.txt'
+  if ($r.Old -and (Test-Path $infoPath)) {
+    try {
+      $txt = [System.IO.File]::ReadAllText($infoPath, [System.Text.Encoding]::UTF8)
+      if ($txt.Contains([string]$r.Old)) {
+        $txt = $txt.Replace([string]$r.Old, [string]$r.New)
+        $tmpInfo = $infoPath + '.tmp-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+        [System.IO.File]::WriteAllText($tmpInfo, $txt, $utf8bom)
+        try {
+          if (Test-Path $infoPath) { [System.IO.File]::Replace($tmpInfo, $infoPath, $null) }
+          else { Move-Item -Path $tmpInfo -Destination $infoPath -Force }
+        } catch {
+          Copy-Item -Path $tmpInfo -Destination $infoPath -Force
+          try { Remove-Item -Path $tmpInfo -Force } catch { }
+        }
+        Write-Output '[OK] AI-연결정보.txt 동기화 완료 (새 토큰으로 갱신)'
+      } else {
+        Write-Output '[INFO] AI-연결정보.txt 안에 예전 토큰이 없어 그대로 두었습니다.'
+      }
+    } catch {
+      Write-Output '[WARN] AI-연결정보.txt 자동 갱신 실패 — [연결 정보 다시 복사]로 새 토큰을 다시 받으세요.'
+    }
+  }
+  Write-Output '[안내] 브릿지를 재시작해야 새 토큰이 적용됩니다: restart-bridge.ps1 (또는 PicklePCBridge 작업 재시작)'
+}
+
+$renderPath = Join-Path $Root 'render-key.txt'
+$renderExists = Test-Path $renderPath
+if ($Target -eq 'render') {
+  $rr = Rotate-OneFile -Path $renderPath -Label 'render-key.txt'
+  Write-RotateResult $rr
+  Write-Output '[안내] 렌더 라우트(v2.3.1+)를 쓰는 브릿지라면 재시작 후 새 render-key가 적용됩니다.'
+} elseif ($Target -eq 'all') {
+  if ($renderExists) {
+    $rr = Rotate-OneFile -Path $renderPath -Label 'render-key.txt'
+    Write-RotateResult $rr
+    Write-Output '[안내] render-key.txt도 교체했습니다. 렌더 라우트를 쓰는 브릿지는 재시작이 필요합니다.'
+  } else {
+    Write-Output '[SKIP] render-key.txt 없음 — 렌더 키를 쓰지 않는 설치입니다.'
+  }
+}
+
+Write-Output '완료: 새 키 원문은 이 화면·로그에 출력되지 않았습니다. AI-연결정보.txt 또는 token.txt 파일에서 직접 확인하세요.'
 '@
 
 $BatTemplate = @'
