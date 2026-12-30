@@ -11,3 +11,12 @@
 **다른 방법:** [`Pickle-Bridge-Install.bat`](./Pickle-Bridge-Install.bat) 더블클릭 · 또는 PowerShell에서 `irm https://raw.githubusercontent.com/apoco211/pickle-bridge-kit/main/setup.ps1 | iex`
 
 상세 매뉴얼: [docs/GUIDE.md](docs/GUIDE.md)
+
+## 보안 · 배포 (v1.0.6)
+
+- 브릿지(`pc-bridge.ps1`)에 **상수시간 토큰 비교**, **IP별 인증 실패 잠금**(5회 연속 실패 → 10분, HTTP 429 + `Retry-After`), **요청 속도 제한**, **보안 응답 헤더**(`nosniff` · `no-store` · `no-referrer`), **비밀값 마스킹 로그**·최소 오류 응답이 기본으로 들어 있습니다.
+- 키 교체: `C:\pickle-bridge\rotate-keys.ps1 -Target token|render|all` (원문은 출력하지 않고 마스킹 미리보기만 보여 줍니다)
+- 배포용 보안 점검표(수강생·고객 제공 전): [docs/SECURITY.md](docs/SECURITY.md)
+- 사용기간 · 과금(라이선스) 준비 설계: [LICENSE-BILLING-DESIGN.md](LICENSE-BILLING-DESIGN.md)
+  - 기본은 `license.json` 없음 = **로컬(소유자) 모드**로 그대로 동작합니다.
+  - 수강생·유료 고객에게는 각 PC의 `C:\pickle-bridge\license.json`에 `license_url` + `license_key`를 두면 비공개 백엔드에서 기간·상태를 검증합니다. (만료·중지 시 `/exec` 등은 HTTP 403, `/ping`은 상태만 보고)

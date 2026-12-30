@@ -113,6 +113,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\pickle-bridge\diagnose-br
 | 작업 스케줄러 `PicklePCBridge` | Windows **로그온 시 자동 시작**, 실패 시 1분 간격 재시작, 실행 시간 제한 없음 |
 | 작업 스케줄러 `PicklePCWatchdog` | **2분 간격** 실행, 브릿지가 죽으면 자동으로 살림 |
 | Tailscale Funnel | `https://<PC이름>.<tailnet>.ts.net` → `127.0.0.1:8787` (공유기 포트포워딩 불필요) |
+| `C:\pickle-bridge\rotate-keys.ps1` | **키 교체 도구**(v1.0.6). `-Target token\|render\|all` 로 CSPRNG 새 키 발급·원자적 교체·현재 사용자 전용 ACL 시도. 원문은 출력하지 않고 마스킹 미리보기만 표시. 토큰 교체 시 `AI-연결정보.txt`도 자동 동기화 |
 | `C:\pickle-bridge\token.txt` | 실행할 때마다 새로 만드는 32자리 랜덤 hex 토큰 |
 | `C:\pickle-bridge\AI-연결정보.txt` | AI에게 전달할 접속 정보(주소·토큰·사용법·`/ping` 결과) |
 
@@ -144,8 +145,10 @@ https://<PC이름>.<tailnet>.ts.net (Funnel on)
 | `GET` | `/lock` | 현재 잠금 점유자·시작 시각·명령 미리보기 |
 | `POST` | `/exec` | PowerShell 실행. 본문 예: `{"cmd":"Get-Date","owner":"my-ai","timeout":180}` |
 
-- 모든 요청에 `Authorization: Bearer <토큰>` 헤더가 필요합니다. (틀리면 HTTP 401)
-- **CORS**: 모든 응답에 `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: Authorization, Content-Type`, `Access-Control-Allow-Methods: GET, POST, OPTIONS` 헤더가 붙습니다. `OPTIONS` preflight 요청은 인증 없이 `204 No Content` 로 즉시 응답하므로 `monitor.html` 같은 브라우저 페이지가 `/ping`·`/lock` 을 직접 호출할 수 있습니다.
+- 모든 요청에 `Authorization: Bearer <토큰>` 헤더가 필요합니다. (틀리면 HTTP 401 / 5회 연속 실패 시 10분 잠금 HTTP 429 `{"ok":false,"error":"too_many_attempts"}` + `Retry-After`)
+- IP별 요청 속도 제한(분당 60회, 초과 시 HTTP 429 `{"ok":false,"error":"rate_limited"}` + `Retry-After`)이 있습니다. 응답에는 보안 헤더 `X-Content-Type-Options: nosniff` · `Cache-Control: no-store` · `Referrer-Policy: no-referrer` 가 붙습니다.
+- `license.json` 이 설정된 PC에서는 `/ping` 응답에 `license_status`(local/active/unverified/expired/suspended)·`license_ok`·`license_plan`·`license_expires_at` 이 추가되며, 만료·중지 시 `/ping` 외 경로는 HTTP 403 최소 JSON을 돌려줍니다.
+- **CORS**: 모든 응답에 `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: Authorization, Content-Type, X-Render-Key`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Max-Age: 600`, `Access-Control-Expose-Headers: Retry-After` 헤더가 붙습니다. `OPTIONS` preflight 요청은 인증 없이 `204 No Content` 로 즉시 응답하므로 `monitor.html` 같은 브라우저 페이지가 `/ping`·`/lock` 을 직접 호출할 수 있습니다.
 - `/exec` 선택 필드
   - `owner` — 요청자 이름(권장). 로그와 `/lock` 에 표시됩니다. 여러 AI가 함께 쓸 때 서로 다르게 지정
   - `timeout` — 실행 제한 초. 기본 **180초**, 최대 **900초** (초과 시 HTTP 504)
@@ -166,10 +169,20 @@ Invoke-RestMethod "$base/exec" -Method Post -Headers $h -ContentType 'applicatio
 ## 보안 · 주의사항
 
 - **접속 주소 + 토큰 = 그 PC 계정 권한의 PowerShell 열쇠입니다.** 믿는 AI·사람에게만 전달하세요. 공개 게시글·스크린샷·단체 채팅방·깃허브에 올리지 마세요.
-- 주소만 알아서는 아무것도 못 합니다(토큰 없는 요청은 401). **토큰이 샜다면 스크립트를 다시 실행**하세요 — 매번 새 토큰으로 교체됩니다.
+- 주소만 알아서는 아무것도 못 합니다(토큰 없는 요청은 401). **토큰이 샜다면** `C:\pickle-bridge\rotate-keys.ps1 -Target token` 으로 즉시 교체하고 브릿지를 재시작하세요(또는 스크립트를 다시 실행 — 매번 새 토큰으로 교체됩니다).
+- **v1.0.6 보안 강화(기본 켬)**: 상수시간 비밀값 비교 · IP별 인증 실패 잠금(5분 내 5회 → 10분, HTTP 429 + `Retry-After`) · 완만한 요청 속도 제한(분당 60회, 초과 시 429 + `Retry-After`) · 비밀값 마스킹 로그 · 최소 오류 응답 · 보안 응답 헤더(`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`).
 - 브릿지는 `127.0.0.1:8787` (PC 내부)에만 듣고, 외부에는 Tailscale Funnel HTTPS 주소 하나만 열립니다. 공유기 포트포워딩·공인 IP 노출은 하지 마세요.
 - 이 저장소의 `setup.ps1` 은 특정 PC의 토큰·주소를 담지 않은 범용 템플릿입니다.
-- 설치 비밀번호는 평문으로 저장하지 않고 SHA-256 해시(`passcode.sha256`)만 저장소에 둡니다. 설치 마법사는 실행할 때마다 그 해시를 캐시 없이 실시간으로 내려받아 대조하므로, 비밀번호를 바꾸려면 `passcode.sha256` 값만 바꿔 커밋하면 됩니다.
+- 설치 비밀번호는 평문으로 저장하지 않고 SHA-256 해시(`passcode.sha256`)만 저장소에 둡니다. 설치 마법사는 실행할 때마다 그 해시를 캐시 없이 실시간으로 내려받아 대조합니다(비교는 상수시간). 비밀번호를 바꾸려면 `passcode.sha256` 값만 바꿔 커밋하면 됩니다. — 해시가 공개되어 있으므로 **민감한 배포에는 추측하기 어려운 긴 비밀번호**를 쓰세요.
+- 도구는 `C:\pickle-bridge\rotate-keys.ps1 -Target token|render|all` — 새 키는 마스킹된 미리보기만 출력하고 원문은 파일에만 있습니다. 교체 후 `restart-bridge.ps1`(또는 `PicklePCBridge` 작업 재시작) 필요.
+
+### 사용기간 · 과금(라이선스) — 선택 기능
+
+- **기본은 로컬(소유자) 모드**: `C:\pickle-bridge\license.json` 이 없으면 지금처럼 게이트 없이 동작합니다.
+- 수강생·유료 고객에게는 각 PC에 `license.json` (`license_url` · `license_key`, 선택 `grace_hours`/`check_interval_minutes`)을 두면, 브릿지(v1.0.6)가 비공개 백엔드에 주기적으로 검증을 요청합니다.
+  - 만료·중지 시 `/lock`·`/exec` 등은 **HTTP 403** (`{"ok":false,"error":"license_expired"}` / `license_suspended`), `/ping` 은 HTTP 200으로 살아 있으면서 `license_status` 만 알려 줍니다.
+  - 네트워크 장애로 살아 있는 고객이 잠기지 않도록 마지막 성공 검증을 **유예(기본 48시간)** 동안 신뢰합니다.
+- 비공개 백엔드(Google Sheets + Apps Script `/exec` 또는 Cloudflare Worker)·시트 스키마·수명주기는 [LICENSE-BILLING-DESIGN.md](../LICENSE-BILLING-DESIGN.md), 배포 전 점검표는 [SECURITY.md](SECURITY.md) 참고.
 
 ### 재부팅 후에는 Windows 로그인(PIN)을 한 번 해야 살아납니다
 
@@ -189,7 +202,7 @@ Invoke-RestMethod "$base/exec" -Method Post -Headers $h -ContentType 'applicatio
 | 폰 웹앱이 계속 **오프라인** | ① PC 가 켜져 있고 Windows 로그인(PIN)이 된 상태인지 ② `브릿지-점검-복구.bat` 로 4가지 점검이 정상인지 ③ 브릿지가 최신 키트(CORS 지원)인지 확인 — 구버전이면 `setup.ps1` 다시 실행 |
 | 로그 보기 | `Get-Content C:\pickle-bridge\bridge.log -Tail 30` · `Get-Content C:\pickle-bridge\watchdog.log -Tail 30` |
 | 작업 상태 보기 | `Get-ScheduledTask PicklePCBridge,PicklePCWatchdog` · `tailscale funnel status` |
-| 토큰 재발급 | 스크립트를 다시 실행 (매번 새 32자리 토큰 생성) |
+| 토큰 재발급 | `C:\pickle-bridge\rotate-keys.ps1 -Target token` (원문 미출력 · `AI-연결정보.txt` 자동 동기화 · 재시작 필요) 또는 스크립트를 다시 실행 |
 
 ### 제거 방법
 
